@@ -1,0 +1,27 @@
+--- a/drivers/spi/Kconfig
++++ b/drivers/spi/Kconfig
+@@ -793,6 +793,14 @@
+ 	help
+ 	  This is the driver for OpenCores tiny SPI master controller.
+ 
++config SPI_OPENTITAN
++	tristate "OpenTitan-derived SPI host with buffer RAMs (lowRISC Sonata designs)"
++	depends on OF && HAS_IOMEM && COMMON_CLK
++	help
++	  SPI host of the Sonata Linux designs ("lowrisc,opentitan-spi"): the
++	  bytes of a transfer are written to and read from buffer memories
++	  beside its registers.
++
+ config SPI_OCTEON
+ 	tristate "Cavium OCTEON SPI controller"
+ 	depends on CAVIUM_OCTEON_SOC
+--- a/drivers/spi/Makefile
++++ b/drivers/spi/Makefile
+@@ -103,6 +103,7 @@
+ obj-$(CONFIG_SPI_NXP_FLEXSPI)		+= spi-nxp-fspi.o
+ obj-$(CONFIG_SPI_OC_TINY)		+= spi-oc-tiny.o
+ spi-octeon-objs				:= spi-cavium.o spi-cavium-octeon.o
++obj-$(CONFIG_SPI_OPENTITAN)		+= spi-opentitan.o
+ obj-$(CONFIG_SPI_OCTEON)		+= spi-octeon.o
+ obj-$(CONFIG_SPI_OMAP_UWIRE)		+= spi-omap-uwire.o
+ obj-$(CONFIG_SPI_OMAP24XX)		+= spi-omap2-mcspi.o

@@ -3,6 +3,7 @@
 # The kernel for legend64 on the Sonata (8 MiB): mainline source as build-kernel.sh uses it (read from the main
 # checkout's linux/kernel/src, never written), config = allnoconfig + kernel/sonata.fragment, the busybox initramfs
 # built into the image. Out of tree in kernel/build-sonata; result out/Image-sonata.
+#   NET=1: with Ethernet (the KSZ8851 on SPI); see below
 #   LINUX_MAIN: the linux/ directory that holds kernel/src, tools/ and initramfs/root (default /home/jonathan/riscv/linux)
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -10,17 +11,31 @@ main=${LINUX_MAIN:-/home/jonathan/riscv/linux}
 KVER=6.18.64; JOBS=${JOBS:-8}
 # XIP=1: the execute-in-place kernel (kernel/sonata-xip.fragment added; result out/xipImage-sonata)
 x=${XIP:+-xip}; [ "${ROOT:-}" = cramfs ] && x=$x-cramfs
-src=$main/kernel/src/linux-$KVER; build=$here/kernel/build-sonata$x
-if [ -n "$x" ]; then
-    # mainline does not run in place in 8 MiB as it is: kernel/patches/sonata-xip.patch, applied to a copy of the
-    # source made of hard links (the patched files are written anew, so the shared tree is not touched)
-    psrc=$here/kernel/src-sonata/linux-$KVER
-    if [ ! -f "$psrc/.sonata-xip.applied" ] || ! cmp -s "$here/kernel/patches/sonata-xip.patch" "$psrc/.sonata-xip.applied"; then
-        rm -rf "$psrc"; mkdir -p "$here/kernel/src-sonata"; cp -al "$src" "$psrc"
-        for f in $(grep '^+++ b/' "$here/kernel/patches/sonata-xip.patch" | cut -c7-); do cp --remove-destination "$src/$f" "$psrc/$f"; done
-        patch -d "$psrc" -p1 --no-backup-if-mismatch < "$here/kernel/patches/sonata-xip.patch"
-        cp "$here/kernel/patches/sonata-xip.patch" "$psrc/.sonata-xip.applied"
+# NET=1: Ethernet (kernel/sonata-net.fragment, kernel/patches/sonata-net.patch and the drivers in drivers/sonata-net/);
+# results and build directory carry -net
+n=${NET:+-net}
+src=$main/kernel/src/linux-$KVER; build=$here/kernel/build-sonata$x$n
+patches=(); [ -n "$x" ] && patches+=("$here/kernel/patches/sonata-xip.patch"); [ -n "$n" ] && patches+=("$here/kernel/patches/sonata-net.patch")
+if [ ${#patches[@]} -gt 0 ]; then
+    # mainline does not run in place in 8 MiB as it is (kernel/patches/sonata-xip.patch), and has no driver for the
+    # Ethernet's SPI host: the patches are applied to, and the drivers copied into, a copy of the source made of
+    # hard links (every changed file is written anew, so the shared tree is not touched)
+    psrc=$here/kernel/src-sonata$n/linux-$KVER; stamp=$build.src-stamp; mkdir -p "$(dirname "$build")"
+    { cat "${patches[@]}"; [ -n "$n" ] && (cd "$here/drivers/sonata-net" && find . -type f | LC_ALL=C sort | xargs sha256sum); true; } > "$stamp.new"
+    if [ ! -f "$psrc/.sonata.applied" ] || ! cmp -s "$stamp.new" "$psrc/.sonata.applied"; then
+        rm -rf "$psrc"; mkdir -p "$(dirname "$psrc")"; cp -al "$src" "$psrc"
+        for pf in "${patches[@]}"; do
+            for f in $(grep '^+++ b/' "$pf" | cut -c7-); do cp --remove-destination "$src/$f" "$psrc/$f"; done
+            patch -d "$psrc" -p1 --no-backup-if-mismatch < "$pf"
+        done
+        if [ -n "$n" ]; then
+            (cd "$here/drivers/sonata-net" && find . -type f) | while read -r f; do
+                mkdir -p "$psrc/$(dirname "$f")"; cp --remove-destination "$here/drivers/sonata-net/$f" "$psrc/$f"
+            done
+        fi
+        cp "$stamp.new" "$psrc/.sonata.applied"
     fi
+    rm -f "$stamp.new"
     src=$psrc
 fi
 export PATH=$main/tools/root/usr/bin:$PATH
@@ -37,11 +52,16 @@ if [ "${ROOT:-}" = cramfs ]; then
     grep -v "INITRAMFS\|BLK_DEV_INITRD\|RD_GZIP" "$build/fragment" > "$build/fragment.n" && mv "$build/fragment.n" "$build/fragment"
     cat "$here/kernel/sonata-cramfs.fragment" >> "$build/fragment"
 fi
-mk() { make -C "$src" O="$build" ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu- "$@"; }
+[ -n "$n" ] && cat "$here/kernel/sonata-net.fragment" >> "$build/fragment"
+# The kernel in place with the network in it does not link with this binutils (2.46) as it is: "relocation truncated
+# to fit: R_RISCV_RVC_JUMP" -- a tail call the linker had shortened to a two-byte jump ends up out of its reach.
+# Compiled without linker relaxation it links (the text, which is in the flash, grows by a few per cent).
+norelax=(); [ -n "$x" ] && [ -n "$n" ] && norelax=(KCFLAGS=-mno-relax KAFLAGS=-mno-relax)
+mk() { make -C "$src" O="$build" ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu- "${norelax[@]}" "$@"; }
 mk KCONFIG_ALLCONFIG="$build/fragment" allnoconfig > /dev/null
 img=Image; [ -n "${XIP:-}" ] && img=xipImage
 mk -j"$JOBS" $img
-v=${x#-xip}; cp "$build/arch/riscv/boot/$img" "$here/out/$img-sonata$v"; cp "$build/.config" "$here/out/kernel-sonata$x.config"
+v=${x#-xip}$n; cp "$build/arch/riscv/boot/$img" "$here/out/$img-sonata$v"; cp "$build/.config" "$here/out/kernel-sonata$x$n.config"
 # What goes into the flash for the kernel that runs in place: the image, and a second copy of its initialised data
 # where the data is LINKED (the image's start plus the distance from _start to _sdata). Before the MMU is on the
 # kernel reads some variables at their linked distance from the code it is running in the flash (not all are

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 /*
  * legend64 on the lowRISC Sonata - one RV64GC hart, Sv39, 8 MiB of HyperRAM.
- * CLINT, PLIC and UART as on the VC707 (QEMU "virt" addresses); no Ethernet, no flash, no reboot register.
+ * CLINT, PLIC and UART as on the VC707 (QEMU "virt" addresses); the serial flash; with -DSONATA_NET the
+ * board's SPI Ethernet controller. No reboot register.
  * The monitor overwrites the clock properties with the measured clock before it starts OpenSBI.
  */
 #ifndef TIMEBASE_HZ
@@ -28,6 +29,15 @@
 		stdout-path = "serial0:115200n8";
 	};
 
+#ifdef SONATA_NET
+	/* the system clock, for the SPI host's divider (the monitor does not correct this one: 50 MHz builds) */
+	sys_clk: clock-50000000 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <TIMEBASE_HZ>;
+	};
+
+#endif
 	cpus {
 		#address-cells = <1>;
 		#size-cells = <0>;
@@ -98,6 +108,31 @@
 			};
 		};
 
+#ifdef SONATA_NET
+		/*
+		 * The KSZ8851SNL Ethernet controller behind the SPI host of the earlier Sonata Linux design, with that
+		 * design's properties. Its driver polls the chip (every 5 ms) and never asks for the interrupt; there
+		 * the number was the SPI host's own, here it is the chip's INTRN line (PLIC source 3).
+		 * A kernel with these drivers must only be started on a bitstream that has the SPI host.
+		 */
+		spi_eth: spi@40002000 {
+			compatible = "lowrisc,opentitan-spi";
+			reg = <0x0 0x40002000 0x0 0x2000>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			clocks = <&sys_clk>;
+			status = "okay";
+
+			ethernet@0 {
+				compatible = "micrel,ks8851";
+				reg = <0>;
+				spi-max-frequency = <12500000>;
+				interrupts = <3>;
+				interrupt-parent = <&plic>;
+			};
+		};
+
+#endif
 		uart0: serial@10000000 {
 			/* no transmit FIFO: "ns16550a" would make the 8250 driver write 16 bytes per interrupt */
 			compatible = "ns16550";

@@ -1,0 +1,21 @@
+# Ethernet on the Sonata (NET=1): the board's KSZ8851SNL behind the SPI host of the earlier Sonata Linux design,
+# with that design's drivers (drivers/sonata-net/, kernel/patches/sonata-net.patch). IPv4 only and as little
+# else as will configure an address and answer a ping: every kilobyte of data here is out of 8 MiB.
+CONFIG_NET=y
+CONFIG_INET=y
+# CONFIG_IPV6 is not set
+# CONFIG_NETFILTER is not set
+# CONFIG_WIRELESS is not set
+# CONFIG_INET_DIAG is not set
+# CONFIG_ETHTOOL_NETLINK is not set
+CONFIG_NETDEVICES=y
+CONFIG_ETHERNET=y
+CONFIG_NET_VENDOR_MICREL=y
+CONFIG_KS8851=y
+CONFIG_SPI=y
+CONFIG_SPI_MASTER=y
+CONFIG_SPI_OPENTITAN=y
+# the SPI host driver asks for its clock (a fixed-clock in the device tree)
+CONFIG_COMMON_CLK=y
+# the KSZ8851 driver names its optional reset GPIO: without GPIOLIB that call fails and so does the probe
+CONFIG_GPIOLIB=y
