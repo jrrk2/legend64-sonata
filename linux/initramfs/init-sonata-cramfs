@@ -7,10 +7,16 @@ mount -t sysfs sysfs /sys
 mount -t tmpfs -o size=512k tmpfs /tmp
 mount -t tmpfs -o size=256k tmpfs /run
 hostname "$(cat /etc/hostname)"
+# the network, if this kernel has it: a fixed address (ip=<address>/<bits> on the kernel command line, or the default)
+if [ -e /sys/class/net/eth0 ] && command -v ip > /dev/null; then
+  addr=$(sed -n 's/.*\bip=\([0-9./]*\).*/\1/p' /proc/cmdline); addr=${addr:-192.168.1.240/24}
+  ip link set lo up; ip addr add "$addr" dev eth0; ip link set eth0 up
+fi
 echo
 echo "=============================================================="
 echo " legend64 on Sonata  -  $(uname -s -r -m)"
 echo " root: $(grep ' / ' /proc/mounts | head -n 1)"
+[ -e /sys/class/net/eth0 ] && echo " net : eth0 $(cat /sys/class/net/eth0/address) $addr"
 echo " mem : $(sed -n 's/^MemTotal: *//p' /proc/meminfo) total, $(sed -n 's/^MemFree: *//p' /proc/meminfo) free"
 echo "=============================================================="
 while :; do setsid -c /bin/bash -l </dev/console >/dev/console 2>&1; echo "shell exited - respawning"; done

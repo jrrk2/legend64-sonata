@@ -103,8 +103,9 @@
 				#address-cells = <1>;
 				#size-cells = <1>;
 				boot@0     { label = "boot";   reg = <0x000000 0x200000>; read-only; };
-				kernel@200000 { label = "kernel"; reg = <0x200000 0x440000>; read-only; };
-				rootfs@640000 { label = "rootfs"; reg = <0x640000 0x19c0000>; read-only; };
+				/* room to grow: the kernel has 6 MiB (it is 2.3 to 4.5 MiB), the root 24 MiB (17 to 20) */
+				kernel@200000 { label = "kernel"; reg = <0x200000 0x600000>; read-only; };
+				rootfs@800000 { label = "rootfs"; reg = <0x800000 0x1800000>; read-only; };
 			};
 		};
 
