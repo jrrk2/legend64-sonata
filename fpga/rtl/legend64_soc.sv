@@ -58,6 +58,14 @@ module legend64_soc #(
     output logic [31:0]  dcsr_wdata,
     input  logic         dcsr_ack,     // asynchronous
     input  logic [31:0]  dcsr_rdata,
+    // for memory on this port (the Sonata's frame buffer): the access as the core makes it, 1 to 8 bytes of the
+    // doubleword at dcsr_addr[13:1] -- its byte enables (zero for a read, which is answered with the whole doubleword) and all 64 bits of write data;
+    // dcsr_wide (sampled with the answer) says dcsr_rdata is that doubleword's low word and dcsr_rdata_hi its
+    // high word, instead of the one word at dcsr_addr
+    output logic [7:0]   dcsr_be,
+    output logic [63:0]  dcsr_wdata64,
+    input  logic         dcsr_wide,
+    input  logic [31:0]  dcsr_rdata_hi,
 
     output logic         uart_tx,
     input  logic         uart_rx,
@@ -221,15 +229,18 @@ module legend64_soc #(
   // An access to the memory controller's registers is granted only when its handshake has
   // completed; the core holds the request steady until then.
   (* ASYNC_REG = "TRUE" *) logic [1:0] dcsr_ack_s;
-  logic [31:0] dcsr_q;
+  logic [31:0] dcsr_q, dcsr_q_hi;
+  logic        dcsr_q_wide;
+  assign dcsr_be      = b_be;
+  assign dcsr_wdata64 = b_wdata;
   assign dcsr_addr  = b_addr[15:2];
   assign dcsr_we    = b_we;
   assign dcsr_wdata = wr32;
   assign dcsr_gnt   = dcsr_req && dcsr_ack_s[1];
   always_ff @(posedge clk) begin
     dcsr_ack_s <= {dcsr_ack_s[0], dcsr_ack};
-    if (!core_rst_n) begin dcsr_req <= 1'b0; dcsr_ack_s <= '0; dcsr_q <= '0; end
-    else if (dcsr_gnt) begin dcsr_req <= 1'b0; dcsr_q <= dcsr_rdata; end
+    if (!core_rst_n) begin dcsr_req <= 1'b0; dcsr_ack_s <= '0; dcsr_q <= '0; dcsr_q_hi <= '0; dcsr_q_wide <= 1'b0; end
+    else if (dcsr_gnt) begin dcsr_req <= 1'b0; dcsr_q <= dcsr_rdata; dcsr_q_hi <= dcsr_rdata_hi; dcsr_q_wide <= dcsr_wide; end
     else if (b_v && sel_dcsr && !dcsr_ack_s[1]) dcsr_req <= 1'b1;
   end
 
@@ -323,7 +334,7 @@ module legend64_soc #(
   assign dmem_gnt    = d_ddr ? c_d_gnt : d_mmio ? mmio_gnt : 1'b1;
   assign dmem_rvalid = boot_d_rv || mmio_rv || c_d_rvalid;
   assign dmem_rdata  = boot_d_rv ? boot_dq
-                     : mmio_rv ? (mmio_src == 3'd1 ? {2{plic_q}} : mmio_src == 3'd2 ? {2{eth_q}} : mmio_src == 3'd3 ? {2{dcsr_q}}
+                     : mmio_rv ? (mmio_src == 3'd1 ? {2{plic_q}} : mmio_src == 3'd2 ? {2{eth_q}} : mmio_src == 3'd3 ? (dcsr_q_wide ? {dcsr_q_hi, dcsr_q} : {2{dcsr_q}})
                                 : mmio_src == 3'd4 ? fl_q : mmio_q)
                      : c_d_rdata;
 endmodule
