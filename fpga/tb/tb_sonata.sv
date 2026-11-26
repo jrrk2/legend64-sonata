@@ -95,7 +95,8 @@ module tb;
   logic [10:0] lcd_ref [512];
   logic [15:0] lcd_exp [160 * 128];
   string lcdfile;
-  bit lcd_fb_ok = 0;
+  bit lcd_fb_ok = 0, bl_early = 1;
+  always @(posedge l_rst) bl_early = l_bl;       // the backlight while the panel is being initialised: to be off
   int lcd_i = 0;
   function automatic int lcd_init_errors();
     int e = 0, n = 0, ms = 0, a = 3;
@@ -186,7 +187,6 @@ module tb;
         end
         if ($test$plusargs("lcdtest")) begin     // +lcdtest: see the LCD model above
           automatic int e_init, e_pix = 0, e_pat = 0, f0;
-          automatic bit bl0 = l_bl;
           if ($value$plusargs("lcdref=%s", lcdfile)) $readmemh(lcdfile, lcd_ref);
           if ($value$plusargs("lcdexp=%s", lcdfile)) $readmemh(lcdfile, lcd_exp);
           f0 = lcd.frames; wait (lcd.frames == f0 + 2);       // a frame that began after the monitor had drawn
@@ -198,8 +198,8 @@ module tb;
           if ($value$plusargs("lcdppm=%s", lcdfile)) lcd.ppm(lcdfile);
           $display("\n@@ lcd: %0d bytes of initialisation and frame header, %0d differences from the reference; %0d pixels differ from the expected picture",
                    lcd_i, e_init, e_pix);
-          $display("@@ lcd: frame every %0.2f ms, SPI clock period %0.1f ns, backlight %0d (was %0d before the first frame), model errors %0d, frame buffer check by the monitor %s",
-                   lcd.frame_period / 1.0e6, lcd.min_sck, l_bl, bl0, lcd.bad, lcd_fb_ok ? "OK" : "not seen");
+          $display("@@ lcd: frame every %0.2f ms, SPI clock period %0.1f ns, backlight %0d (%0d during the initialisation), model errors %0d, frame buffer check by the monitor %s",
+                   lcd.frame_period / 1.0e6, lcd.min_sck, l_bl, bl_early, lcd.bad, lcd_fb_ok ? "OK" : "not seen");
           #(2 * BIT) send("P");
           wait (prompts == 2);
           f0 = lcd.frames; wait (lcd.frames == f0 + 2);
@@ -208,7 +208,7 @@ module tb;
             if (lcd.frame[i] !== {{5{c[1]}}, {6{c[2]}}, {5{c[0]}}}) e_pat++;
           end
           $display("@@ lcdtest: %s (test pattern: %0d pixels differ; frames %0d by the model, %0d by the hardware)",
-                   (e_init == 0 && e_pix == 0 && e_pat == 0 && lcd.bad == 0 && lcd_fb_ok && l_bl) ? "PASS" : "FAIL",
+                   (e_init == 0 && e_pix == 0 && e_pat == 0 && lcd.bad == 0 && lcd_fb_ok && l_bl && !bl_early) ? "PASS" : "FAIL",
                    e_pat, lcd.frames, dut.u_lcdfb.frames);
           $finish;
         end
