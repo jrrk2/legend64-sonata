@@ -55,8 +55,9 @@ module legend64_sonata_sys #(
     // the serial flash (W25Q256, 32 MB): single-bit SPI
     output wire        spi_sck,
     output wire        spi_cs_n,
-    output wire        spi_mosi,
-    input  wire        spi_miso,
+    output wire [3:0]  spi_dq_o,     // dq[0] the data out; dq[2], dq[3] held high (write protect, hold) ...
+    output wire        spi_dq_oe,    // ... while this is set; clear: all four are the flash's (a quad read's data)
+    input  wire [3:0]  spi_dq_i,
     // the Ethernet controller (KSZ8851SNL): SPI mode 0, its reset and its interrupt line (both active low)
     output wire        eth_sck,
     output wire        eth_cs_n,
@@ -85,7 +86,8 @@ module legend64_sonata_sys #(
   reg          hr_req = 1'b0, rom_ack = 1'b0, req_seen = 1'b0, last_rom = 1'b0;
   wire         hr_ack;
   wire [511:0] hr_rdata, rom_data;
-  wire         rom_busy, rom_done, rom_sck, rom_cs_n, rom_mosi;
+  wire         rom_busy, rom_done, rom_sck, rom_cs_n, rom_mosi, rom_dq_oe;
+  reg          rom_quad = 1'b0;      // line reads use the quad-output command (the monitor sets it: +0x44 bit 1)
   wire         new_req  = mem_req != req_seen;
   wire         to_rom   = ROM_BITS != 0 && mem_addr[RLB];
   wire         rom_start = new_req && to_rom && !mem_we && !rom_busy;
@@ -105,7 +107,7 @@ module legend64_sonata_sys #(
   legend_spirom #(.LINE_BITS(ROM_BITS == 0 ? 19 : ROM_BITS - 6)) u_rom (
       .clk(clk), .rst(rst), .start(rom_start), .line(mem_addr[(ROM_BITS == 0 ? 19 : ROM_BITS - 6) - 1:0]),
       .busy(rom_busy), .done(rom_done), .data(rom_data),
-      .sck(rom_sck), .cs_n(rom_cs_n), .mosi(rom_mosi), .miso(spi_miso));
+      .sck(rom_sck), .cs_n(rom_cs_n), .mosi(rom_mosi), .dq_oe(rom_dq_oe), .dq_i(spi_dq_i), .quad(rom_quad));
 
   hr_line_adapter #(.LINE_BITS(MEM_ADDR_BITS - 6), .LATENCY(HR_LATENCY), .CR0(HR_CR0)) u_adapter (
       .clk(clk), .clk270(clk270), .clk_rd(clk_rd), .rst(rst),
@@ -138,7 +140,7 @@ module legend64_sonata_sys #(
   wire        spi_data  = dcsr_req && dcsr_addr[13:11] != 3'b001 && dcsr_addr[4:0] == 5'd16;
   wire        spi_start = spi_data && dcsr_we && !spi_busy && !spi_once;
   legend_spi u_spi (.clk(clk), .rst(rst), .start(spi_start), .tx(dcsr_wdata[7:0]), .div(spi_div),
-                    .busy(spi_busy), .rx(spi_rx), .sck(mon_sck), .mosi(mon_mosi), .miso(spi_miso));
+                    .busy(spi_busy), .rx(spi_rx), .sck(mon_sck), .mosi(mon_mosi), .miso(spi_dq_i[1]));
   // The Ethernet controller's SPI host is the one of the earlier Sonata Linux design, as it is: spi_wb (with
   // spi_core and spi_buf_ram, fpga/rtl/sonata_spi/, unchanged) and the register map Linux's spi-opentitan driver
   // expects, an 8 KiB window at 0x4000_2000 (registers, +0x1000 the transmit buffer, +0x1800 the receive buffer).
@@ -173,17 +175,18 @@ module legend64_sonata_sys #(
   wire        dcsr_ack  = eth_sel ? eth_done : dcsr_req && !(spi_data && dcsr_we && (spi_busy || !spi_once));
   // the pins are the line reader's while it reads a line, the monitor's otherwise
   assign spi_sck  = rom_busy ? rom_sck  : mon_sck;
-  assign spi_mosi = rom_busy ? rom_mosi : mon_mosi;
+  assign spi_dq_o  = {2'b11, 1'b0, rom_busy ? rom_mosi : mon_mosi};
+  assign spi_dq_oe = !rom_busy || rom_dq_oe;
   assign spi_cs_n = rom_busy ? rom_cs_n : spi_cs_q;
   always @(posedge clk) begin
     if (!dcsr_req) spi_once <= 1'b0; else if (spi_start) spi_once <= 1'b1;
-    if (rst) begin spi_cs_q <= 1'b1; spi_div <= 8'd1; spi_once <= 1'b0; end
-    else if (dcsr_req && dcsr_we && dcsr_addr[13:11] != 3'b001 && dcsr_addr[4:0] == 5'd17) begin spi_cs_q <= dcsr_wdata[0]; spi_div <= dcsr_wdata[15:8]; end
+    if (rst) begin spi_cs_q <= 1'b1; spi_div <= 8'd1; spi_once <= 1'b0; rom_quad <= 1'b0; end
+    else if (dcsr_req && dcsr_we && dcsr_addr[13:11] != 3'b001 && dcsr_addr[4:0] == 5'd17) begin spi_cs_q <= dcsr_wdata[0]; rom_quad <= dcsr_wdata[1]; spi_div <= dcsr_wdata[15:8]; end
   end
   always @(posedge clk) begin
     case (dcsr_addr[4:0])
       5'd16:   dcsr_rdata <= {spi_busy, 23'h0, spi_rx};
-      5'd17:   dcsr_rdata <= {16'h0, spi_div, 7'h0, spi_cs_q};
+      5'd17:   dcsr_rdata <= {16'h0, spi_div, 6'h0, rom_quad, spi_cs_q};
       5'd19:   dcsr_rdata <= {30'h0, eth_irq, eth_rst_q};
       5'd0:    dcsr_rdata <= {16'h0, id0};
       5'd1:    dcsr_rdata <= {16'h0, id1};
@@ -248,10 +251,10 @@ module legend64_sonata #(
     // the application flash; d2 and d3 (write protect, hold) are held high
     output wire        appspi_clk,
     output wire        appspi_cs,
-    output wire        appspi_d0,
+    inout  wire        appspi_d0,
     input  wire        appspi_d1,
-    output wire        appspi_d2,
-    output wire        appspi_d3,
+    inout  wire        appspi_d2,
+    inout  wire        appspi_d3,
     // the Ethernet controller (KSZ8851SNL), 1.8 V
     output wire        ethmac_sclk,
     output wire        ethmac_cs,
@@ -324,6 +327,8 @@ module legend64_sonata #(
   OBUF u_obuf_cs (.I(hr_cs_n), .O(hyperram_cs));
 
   // ------------------------------------------------------------------ the system
+  wire [3:0] fl_dq_o, fl_dq_i;
+  wire       fl_dq_oe;
   wire [7:0] soc_led;
   wire       hr_ready, hr_fault;
   legend64_sonata_sys #(.CLK_HZ(CLK_HZ), .REF_HZ(25_000_000), .BAUD(BAUD), .BUILD_ID(BUILD_ID),
@@ -334,12 +339,14 @@ module legend64_sonata #(
       .hr_rst_n(hr_rst_n), .hr_cs_n(hr_cs_n), .hr_ck_p(hr_ck_p), .hr_ck_n(hr_ck_n),
       .hr_dq_o(hr_dq_o), .hr_dq_t(hr_dq_t), .hr_dq_i(hr_dq_i),
       .hr_rwds_o(hr_rwds_o), .hr_rwds_t(hr_rwds_t), .hr_rwds_i(hr_rwds_i),
-      .spi_sck(appspi_clk), .spi_cs_n(appspi_cs), .spi_mosi(appspi_d0), .spi_miso(appspi_d1),
+      .spi_sck(appspi_clk), .spi_cs_n(appspi_cs), .spi_dq_o(fl_dq_o), .spi_dq_oe(fl_dq_oe), .spi_dq_i(fl_dq_i),
       .eth_sck(ethmac_sclk), .eth_cs_n(ethmac_cs), .eth_mosi(ethmac_copi), .eth_miso(ethmac_cipo),
       .eth_rst_n(ethmac_rst), .eth_int_n(ethmac_intr)
   );
-  assign appspi_d2 = 1'b1;
-  assign appspi_d3 = 1'b1;
+  IOBUF u_iobuf_fl0 (.IO(appspi_d0), .I(fl_dq_o[0]), .T(!fl_dq_oe), .O(fl_dq_i[0]));
+  IOBUF u_iobuf_fl2 (.IO(appspi_d2), .I(fl_dq_o[2]), .T(!fl_dq_oe), .O(fl_dq_i[2]));
+  IOBUF u_iobuf_fl3 (.IO(appspi_d3), .I(fl_dq_o[3]), .T(!fl_dq_oe), .O(fl_dq_i[3]));
+  assign fl_dq_i[1] = appspi_d1;
 
   // LED7 heartbeat on the core clock (held at zero until the MMCM has locked), LED6 HyperRAM
   // identified, LED5 a HyperRAM read was not answered, 4:0 software (the monitor: 1 started,

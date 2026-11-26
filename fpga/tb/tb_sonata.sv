@@ -30,7 +30,8 @@ module tb;
 
   wire uart_tx, hr_ready, hr_fault;
   wire e_sck, e_cs_n, e_mosi, e_miso, e_rst_n, e_int_n;
-  wire f_sck, f_cs_n, f_mosi, f_miso;
+  wire f_sck, f_cs_n, f_mosi, f_miso, f_dq_oe, f_q_oe;
+  wire [3:0] f_dq_o, f_dq_i, f_q;
   reg  uart_rx = 1;
   wire [7:0] led;
   wire h_rst_n, h_cs_n, h_ck_p, h_ck_n, h_dq_t, h_rwds_o, h_rwds_t;
@@ -46,13 +47,17 @@ module tb;
       .hr_rst_n(h_rst_n), .hr_cs_n(h_cs_n), .hr_ck_p(h_ck_p), .hr_ck_n(h_ck_n),
       .hr_dq_o(h_dq_o), .hr_dq_t(h_dq_t), .hr_dq_i(i_dq),
       .hr_rwds_o(h_rwds_o), .hr_rwds_t(h_rwds_t), .hr_rwds_i(i_rwds),
-      .spi_sck(f_sck), .spi_cs_n(f_cs_n), .spi_mosi(f_mosi), .spi_miso(f_miso),
+      .spi_sck(f_sck), .spi_cs_n(f_cs_n), .spi_dq_o(f_dq_o), .spi_dq_oe(f_dq_oe), .spi_dq_i(f_dq_i),
       .eth_sck(e_sck), .eth_cs_n(e_cs_n), .eth_mosi(e_mosi), .eth_miso(e_miso), .eth_rst_n(e_rst_n), .eth_int_n(e_int_n)
   );
   // the Ethernet controller's SPI side; with +ethtest the monitor's 'e' is sent after the prompt and its answer awaited
   ksz8851_model eth (.rst_n(e_rst_n), .cs_n(e_cs_n), .sck(e_sck), .mosi(e_mosi), .miso(e_miso), .int_n(e_int_n));
   // the serial flash; +flload=<hex of bytes> gives it contents (scripts/flimage.py: header and boot image)
-  spiflash_model flash (.cs_n(f_cs_n), .sck(f_sck), .mosi(f_mosi), .miso(f_miso));
+  spiflash_model flash (.cs_n(f_cs_n), .sck(f_sck), .mosi(f_mosi), .miso(f_miso), .q(f_q), .q_oe(f_q_oe));
+  // the four lines as the FPGA sees them: the flash's nibble during a quad read's data; else its single output on
+  // dq[1] and what the FPGA itself drives (or the pull-ups) on the others
+  assign f_mosi  = f_dq_oe ? f_dq_o[0] : 1'b1;
+  assign f_dq_i  = f_q_oe ? f_q : {f_dq_oe ? f_dq_o[3:2] : 2'b11, f_miso, f_mosi};
   string flfile;
   initial if ($value$plusargs("flload=%s", flfile)) begin #1; $readmemh(flfile, flash.mem); end
 

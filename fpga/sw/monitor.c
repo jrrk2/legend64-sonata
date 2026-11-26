@@ -725,7 +725,17 @@ static void go_image(void) {
 #define SF_MAGIC   0x5334364cu             /* "L64S" */
 #define SF_DATA    0x1000u
 static uint8_t spi(uint8_t b) { SPI_DATA = b; return (uint8_t)SPI_DATA; }
-static void spi_sel(int on) { SPI_CTL = (SPI_DIV << 8) | (on ? 0 : 1); }
+static uint32_t sf_quad;                   // line reads use the quad-output command (SPI_CTL bit 1): set once QE is seen
+static void spi_sel(int on) { SPI_CTL = (SPI_DIV << 8) | sf_quad << 1 | (on ? 0 : 1); }
+// The cache's line reads from the flash are four bits a clock (command 6C: 352 clocks a line against 1104) if the
+// flash's QE bit is set -- status register 2 bit 1, kept by the flash itself. It is only read here; 'Q' sets it.
+static int sf_qe(void) { spi_sel(1); spi(0x35); uint8_t s2 = spi(0); spi_sel(0); return (s2 >> 1) & 1; }
+static void sflash_quad_init(void) {
+  spi_sel(1); spi(0x9f); uint32_t id = spi(0) << 16; id |= spi(0) << 8; id |= spi(0); spi_sel(0);
+  sf_quad = id == 0xef4019 && sf_qe();
+  spi_sel(0);                              // (writes the mode)
+  puts_(sf_quad ? "  flash: four data lines for the cache's reads\n" : "  flash: one data line for the cache's reads ('Q' sets the flash's QE bit for four)\n");
+}
 static void sf_addr(uint8_t cmd, uint32_t a) { spi(cmd); spi(a >> 24); spi(a >> 16); spi(a >> 8); spi(a); }
 static uint32_t sflash_id(void) {
   spi_sel(1); spi(0x9f); uint32_t id = spi(0) << 16; id |= spi(0) << 8; id |= spi(0); spi_sel(0);
@@ -887,6 +897,7 @@ int main(void) {
 #endif
 #ifdef SONATA
   { uint32_t len, sum;
+    sflash_quad_init();
     if (sflash_header(&len, &sum)) {
       puts_("boot image in the flash: starting in 2 s; any key for the prompt\n");
       uint64_t t0 = MTIME; int key = 0;
@@ -928,6 +939,13 @@ int main(void) {
     else if (c == 'F') { putch('\n'); sflash_id(); }
     else if (c == 'e') { putch('\n'); eth_check(); }
 #ifndef SONATA_NO_FLASH_WRITE           /* a monitor for trying things on a board whose flash must stay as it is */
+    else if (c == 'Q') {                 // set the flash's QE bit (it keeps it): write enable, write status register 2
+      putch('\n');
+      if (sflash_id() != 0xef4019) puts_("  not the flash this was written for: nothing written\n");
+      else if (sf_qe()) puts_("  QE is already set\n");
+      else { sf_wren(); spi_sel(1); spi(0x31); spi(0x02); spi_sel(0); sf_wait(); puts_(sf_qe() ? "  QE set\n" : "  QE did not set\n"); }
+      sflash_quad_init();
+    }
     else if (c == 'W') { putch('\n'); sflash_write_image(0); }
     else if (c == 'K') { putch('\n'); sflash_write_image(SF_KERNEL); }
     else if (c == 'A') {                 // 'A' and eight hex digits: the loaded image as it is at that flash address
