@@ -11,6 +11,8 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 T=/home/jonathan/riscv/tools/root
 sbi=${OPENSBI:-$here/out/fw_jump-sonata.bin}
+# NETIP (and NETPING, comma separated): the init script brings eth0 up with that address and pings, by itself
+[ -n "${NETIP:-}" ] && BOOTARGS="${BOOTARGS:-console=ttyS0,115200 earlycon rdinit=/init} netip=$NETIP${NETPING:+ netping=$NETPING}"
 args=(-DSONATA_NET); [ -n "${BOOTARGS:-}" ] && args+=(-DBOOTARGS="\"$BOOTARGS\"")
 cpp -nostdinc -undef -x assembler-with-cpp -P "${args[@]}" "$here/dts/legend64-sonata.dts" \
   | env LD_LIBRARY_PATH=$T/usr/lib/x86_64-linux-gnu $T/usr/bin/dtc -I dts -O dtb -o "$here/out/legend64-sonata-net.dtb" -

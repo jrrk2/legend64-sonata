@@ -67,3 +67,10 @@ $(OUT)/boot_linuxsim.hex: simboot.S
 	$(P)gcc -march=rv64gc -mabi=lp64d -nostdlib -nostartfiles -DDTB_ADDR=$(DTB_ADDR) -Ttext=0x10000 -Wl,--no-warn-rwx-segments -o $(OUT)/boot_linuxsim.elf simboot.S
 	$(P)objcopy -O binary $(OUT)/boot_linuxsim.elf $(OUT)/boot_linuxsim.bin
 	python3 ../../sw/common/bin2hex.py $(OUT)/boot_linuxsim.bin $@ 8
+
+# sonata-ethtest: the Sonata's Ethernet controller without Linux, a program for the monitor's serial loader (see ethtest.c)
+sonata-ethtest: $(OUT)/ethtest.bin
+$(OUT)/ethtest.bin: ethtest.c ethtest.ld ../../sw/common/libmin.c
+	@mkdir -p $(OUT)
+	$(P)gcc -march=rv64gc -mabi=lp64d -mcmodel=medany -O2 -static -nostdlib -nostartfiles -ffreestanding -Wall $(ETHTEST_DEFS) -T ethtest.ld -Wl,--no-warn-rwx-segments -o $(OUT)/ethtest.elf ethtest.c ../../sw/common/libmin.c
+	$(P)objcopy -O binary $(OUT)/ethtest.elf $@
