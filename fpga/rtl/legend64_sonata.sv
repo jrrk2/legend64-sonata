@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: Apache-2.0
+// legend64_sonata: legend64 on the lowRISC Sonata board (XC7A50T-1 CSG324): the SoC with its
+// boot monitor, a small cache, and the board's 8 MiB HyperRAM (W956D8MBYA) as main memory behind
+// the double-data-rate line adapter (hyperram/hr_line_adapter.v, hr_ddr.v).  UART on the FTDI's
+// serial channel.  No Ethernet, no flash, no reconfiguration.
+//
+//   25 MHz oscillator -> MMCM -> clk     the core, the cache, the adapter (25 MHz x MULT / DIV)
+//                             -> clk270  the adapter's CK output register
+//                             -> clk_rd  the adapter's capture clock: RD_PHASE is found on the board
+//                     -> BUFG -> the reference legend_freq measures clk against, so the monitor
+//                                reports, and the UART divides, the clock the MMCM really makes
+//
+// legend64_sonata_sys is everything but the clock generator and the pad buffers; the simulation
+// (fpga/tb/tb_sonata.sv) instantiates it with the HyperRAM model on its pads.
+//
+// The adapter's status is read where the VC707's memory controller has its registers
+// (0x4000_0000, 32-bit words): 0 ID0, 1 ID1, 2 CR0 (as read back from the device after reset),
+// 3 reads the device did not answer, 4 writes with the additional latency, 5 reads answered from
+// the write buffer, 6 {controller cycles of the last line write, of the last line read}.
+module legend64_sonata_sys #(
+    parameter int unsigned CLK_HZ   = 50_000_000,
+    parameter int unsigned REF_HZ   = 25_000_000,
+    parameter int unsigned BAUD     = 115_200,
+    parameter logic [31:0] BUILD_ID = 32'h0,
+    parameter              BOOT_HEX = "boot_sonata.hex",
+    parameter int          CACHE_LINES_LOG2 = 10,
+    parameter int          TLB_ENTRIES      = 8,
+    parameter int          HR_LATENCY       = 3,
+    parameter logic [15:0] HR_CR0           = 16'h8FE7
+) (
+    input  wire        clk,
+    input  wire        clk270,
+    input  wire        clk_rd,
+    input  wire        rst,          // synchronous to clk
+    input  wire        ref_clk,      // REF_HZ
+    input  wire        ref_rst,
+
+    output wire        uart_tx,
+    input  wire        uart_rx,
+    output wire [7:0]  led,
+    output wire        hr_ready,
+    output wire        hr_fault,     // a read was not answered
+
+    output wire        hr_rst_n,
+    output wire        hr_cs_n,
+    output wire        hr_ck_p,
+    output wire        hr_ck_n,
+    output wire [7:0]  hr_dq_o,
+    output wire        hr_dq_t,
+    input  wire [7:0]  hr_dq_i,
+    output wire        hr_rwds_o,
+    output wire        hr_rwds_t,
+    input  wire        hr_rwds_i
+);
+  localparam int MEM_ADDR_BITS = 23;     // 8 MiB
+
+  wire         mem_req, mem_we, mem_ack;
+  wire [23:0]  mem_addr;
+  wire [511:0] mem_wdata, mem_rdata;
+  wire         ad_ready;
+  wire [15:0]  id0, id1, cr0, touts, lat2x;
+  wire [31:0]  buf_hits;
+  wire [7:0]   dev_rd_cyc, dev_wr_cyc;
+
+  hr_line_adapter #(.LINE_BITS(MEM_ADDR_BITS - 6), .LATENCY(HR_LATENCY), .CR0(HR_CR0)) u_adapter (
+      .clk(clk), .clk270(clk270), .clk_rd(clk_rd), .rst(rst),
+      .req(mem_req), .we(mem_we), .line(mem_addr[MEM_ADDR_BITS-7:0]), .wdata(mem_wdata),
+      .ack(mem_ack), .rdata(mem_rdata),
+      .ready(ad_ready), .id0(id0), .id1(id1), .cr0(cr0),
+      .stat_rd_count(), .stat_rd_cycles(), .stat_rd_max(),
+      .stat_wr_count(), .stat_wr_cycles(), .stat_wr_max(),
+      .stat_buf_hits(buf_hits), .stat_touts(touts), .stat_lat2x(lat2x),
+      .dev_rd_cyc(dev_rd_cyc), .dev_wr_cyc(dev_wr_cyc),
+      .hr_rst_n(hr_rst_n), .hr_cs_n(hr_cs_n), .hr_ck_p(hr_ck_p), .hr_ck_n(hr_ck_n),
+      .hr_dq_o(hr_dq_o), .hr_dq_t(hr_dq_t), .hr_dq_i(hr_dq_i),
+      .hr_rwds_o(hr_rwds_o), .hr_rwds_t(hr_rwds_t), .hr_rwds_i(hr_rwds_i)
+  );
+  assign hr_ready = ad_ready;
+  assign hr_fault = touts != 16'h0;
+
+  // the adapter's status on the memory controller's register port (same clock: answered at once)
+  wire         dcsr_req, dcsr_we;
+  wire [13:0]  dcsr_addr;
+  wire [31:0]  dcsr_wdata;
+  reg  [31:0]  dcsr_rdata;
+  always @(posedge clk) begin
+    case (dcsr_addr[2:0])
+      3'd0:    dcsr_rdata <= {16'h0, id0};
+      3'd1:    dcsr_rdata <= {16'h0, id1};
+      3'd2:    dcsr_rdata <= {16'h0, cr0};
+      3'd3:    dcsr_rdata <= {16'h0, touts};
+      3'd4:    dcsr_rdata <= {16'h0, lat2x};
+      3'd5:    dcsr_rdata <= buf_hits;
+      3'd6:    dcsr_rdata <= {16'h0, dev_wr_cyc, dev_rd_cyc};
+      default: dcsr_rdata <= 32'h0;
+    endcase
+  end
+
+  wire [31:0] clk_meas_hz;
+  legend_freq #(.REF_HZ(REF_HZ)) u_freq (
+      .ref_clk(ref_clk), .ref_rst(ref_rst), .clk(clk), .rst(rst), .hz(clk_meas_hz));
+
+  wire [7:0] tx_tdata_nc;
+  wire       tx_tvalid_nc, tx_tlast_nc, reconfig_nc;
+  legend64_soc #(.CLK_HZ(CLK_HZ), .BAUD(BAUD), .BUILD_ID(BUILD_ID), .BOOT_HEX(BOOT_HEX),
+                .CACHE_LINES_LOG2(CACHE_LINES_LOG2), .TLB_ENTRIES(TLB_ENTRIES),
+                .UART_WAIT_MEASURED(1'b1), .MEM_SYNC(1'b1), .MEM_ADDR_BITS(MEM_ADDR_BITS)) u_soc (
+      .clk(clk), .rst(rst), .ddr_ready(ad_ready), .ddr_soft(1'b0),
+      .clk_meas_hz(clk_meas_hz),
+      .mem_req(mem_req), .mem_we(mem_we), .mem_addr(mem_addr), .mem_wdata(mem_wdata),
+      .mem_ack(mem_ack), .mem_rdata(mem_rdata),
+      .dcsr_req(dcsr_req), .dcsr_we(dcsr_we), .dcsr_addr(dcsr_addr), .dcsr_wdata(dcsr_wdata),
+      .dcsr_ack(dcsr_req), .dcsr_rdata(dcsr_rdata),
+      .uart_tx(uart_tx), .uart_rx(uart_rx), .led(led), .dip(8'h00), .btn(5'h00),
+      // no Ethernet: the MAC's clocks are this clock, its streams idle
+      .mac_clk(clk), .mac_rst(rst), .mac_tx_clk(clk), .mac_tx_rst(rst), .tx_pcs_frames(16'h0),
+      .rx_tdata(8'h00), .rx_tvalid(1'b0), .rx_tlast(1'b0), .rx_tuser(1'b0),
+      .tx_tdata(tx_tdata_nc), .tx_tvalid(tx_tvalid_nc), .tx_tlast(tx_tlast_nc), .tx_tready(1'b1),
+      .pcs_status(16'h0000),
+      // no flash
+      .fl_addr(), .fl_dq_i(16'hffff), .fl_dq_o(), .fl_dq_t(), .fl_ce_n(), .fl_oe_n(), .fl_we_n(), .fl_adv_n(),
+      .reconfig(reconfig_nc)
+  );
+endmodule
+
+module legend64_sonata #(
+    // clk = 25 MHz x MMCM_MULT / MMCM_DIV; the VCO (25 MHz x MMCM_MULT) must be 600..1200 MHz
+    parameter int          MMCM_MULT = 32,
+    parameter int          MMCM_DIV  = 16,
+    parameter real         RD_PHASE  = 98.4375,   // clk_rd after clk, degrees (steps of 45 / MMCM_DIV)
+    parameter int          HR_LATENCY = 3,
+    parameter logic [15:0] HR_CR0     = 16'h8FE7,
+    parameter int unsigned CLK_HZ   = 50_000_000,
+    parameter int unsigned BAUD     = 115_200,
+    parameter logic [31:0] BUILD_ID = 32'h0,
+    parameter              BOOT_HEX = "boot_sonata.hex",
+    parameter int          CACHE_LINES_LOG2 = 10,
+    parameter int          TLB_ENTRIES      = 8
+) (
+    input  wire        mainClk,        // 25 MHz
+    input  wire        nrst,           // reset button, active low
+    output wire [7:0]  usrLed,
+    output wire        ser0_tx,
+    input  wire        ser0_rx,
+    inout  wire [7:0]  hyperram_dq,
+    inout  wire        hyperram_rwds,
+    output wire        hyperram_ckp,
+    output wire        hyperram_ckn,
+    output wire        hyperram_nrst,
+    output wire        hyperram_cs
+);
+  // ------------------------------------------------------------------ clocks
+  // CLKOUT0 is not used: its divider is the fractional one, and the three HyperRAM clocks should
+  // come from identical counters (as clkgen_sonata.v of the HyperRAM test).
+  wire clk_in, clk_ref, nrst_buf, locked, clk_fb, c0, c270, crd, clk, clk270, clk_rd;
+  IBUF u_ibuf_clk (.I(mainClk), .O(clk_in));
+  IBUF u_ibuf_rst (.I(nrst), .O(nrst_buf));
+  BUFG u_bufg_ref (.I(clk_in), .O(clk_ref));
+  MMCME2_ADV #(
+      .BANDWIDTH("OPTIMIZED"), .COMPENSATION("ZHOLD"), .STARTUP_WAIT("FALSE"),
+      .DIVCLK_DIVIDE(1), .CLKFBOUT_MULT_F(real'(MMCM_MULT)), .CLKFBOUT_PHASE(0.000),
+      .CLKOUT0_DIVIDE_F(8.000),
+      .CLKOUT1_DIVIDE(MMCM_DIV), .CLKOUT1_PHASE(0.000), .CLKOUT1_DUTY_CYCLE(0.500),
+      .CLKOUT2_DIVIDE(MMCM_DIV), .CLKOUT2_PHASE(270.000), .CLKOUT2_DUTY_CYCLE(0.500),
+      .CLKOUT3_DIVIDE(MMCM_DIV), .CLKOUT3_PHASE(RD_PHASE), .CLKOUT3_DUTY_CYCLE(0.500),
+      .CLKIN1_PERIOD(40.000)
+  ) u_mmcm (
+      .CLKFBOUT(clk_fb), .CLKFBOUTB(),
+      .CLKOUT0(), .CLKOUT0B(), .CLKOUT1(c0), .CLKOUT1B(),
+      .CLKOUT2(c270), .CLKOUT2B(), .CLKOUT3(crd), .CLKOUT3B(), .CLKOUT4(), .CLKOUT5(), .CLKOUT6(),
+      .CLKFBIN(clk_fb),
+      .CLKIN1(clk_in), .CLKIN2(1'b0), .CLKINSEL(1'b1),
+      .DADDR(7'h0), .DCLK(1'b0), .DEN(1'b0), .DI(16'h0), .DO(), .DRDY(), .DWE(1'b0),
+      .PSCLK(1'b0), .PSEN(1'b0), .PSINCDEC(1'b0), .PSDONE(),
+      .CLKINSTOPPED(), .CLKFBSTOPPED(),
+      .LOCKED(locked), .PWRDWN(1'b0), .RST(!nrst_buf)
+  );
+  BUFG u_bufg_clk (.I(c0), .O(clk));
+  BUFG u_bufg_270 (.I(c270), .O(clk270));
+  BUFG u_bufg_rd (.I(crd), .O(clk_rd));
+
+  (* ASYNC_REG = "TRUE" *) reg [3:0] rst_q = 4'hf;
+  (* ASYNC_REG = "TRUE" *) reg [3:0] ref_rst_q = 4'hf;
+  always @(posedge clk or negedge locked)
+    if (!locked) rst_q <= 4'hf;
+    else         rst_q <= {rst_q[2:0], 1'b0};
+  always @(posedge clk_ref or negedge locked)
+    if (!locked) ref_rst_q <= 4'hf;
+    else         ref_rst_q <= {ref_rst_q[2:0], 1'b0};
+  wire rst = rst_q[3];
+  wire ref_rst = ref_rst_q[3];
+
+  // ------------------------------------------------------------------ HyperRAM pads
+  // (the ODDRs and IDDRs are in hr_ddr.v, next to these buffers)
+  wire       hr_rst_n, hr_cs_n, hr_ck_p, hr_ck_n, hr_dq_t, hr_rwds_o, hr_rwds_t, hr_rwds_i;
+  wire [7:0] hr_dq_o, hr_dq_i;
+  genvar gi;
+  generate
+    for (gi = 0; gi < 8; gi = gi + 1) begin : g_dq
+      IOBUF u_iobuf (.IO(hyperram_dq[gi]), .I(hr_dq_o[gi]), .T(hr_dq_t), .O(hr_dq_i[gi]));
+    end
+  endgenerate
+  IOBUF u_iobuf_rwds (.IO(hyperram_rwds), .I(hr_rwds_o), .T(hr_rwds_t), .O(hr_rwds_i));
+  OBUF u_obuf_ckp (.I(hr_ck_p), .O(hyperram_ckp));
+  OBUF u_obuf_ckn (.I(hr_ck_n), .O(hyperram_ckn));
+  OBUF u_obuf_nrst (.I(hr_rst_n), .O(hyperram_nrst));
+  OBUF u_obuf_cs (.I(hr_cs_n), .O(hyperram_cs));
+
+  // ------------------------------------------------------------------ the system
+  wire [7:0] soc_led;
+  wire       hr_ready, hr_fault;
+  legend64_sonata_sys #(.CLK_HZ(CLK_HZ), .REF_HZ(25_000_000), .BAUD(BAUD), .BUILD_ID(BUILD_ID),
+                        .BOOT_HEX(BOOT_HEX), .CACHE_LINES_LOG2(CACHE_LINES_LOG2), .TLB_ENTRIES(TLB_ENTRIES),
+                        .HR_LATENCY(HR_LATENCY), .HR_CR0(HR_CR0)) u_sys (
+      .clk(clk), .clk270(clk270), .clk_rd(clk_rd), .rst(rst), .ref_clk(clk_ref), .ref_rst(ref_rst),
+      .uart_tx(ser0_tx), .uart_rx(ser0_rx), .led(soc_led), .hr_ready(hr_ready), .hr_fault(hr_fault),
+      .hr_rst_n(hr_rst_n), .hr_cs_n(hr_cs_n), .hr_ck_p(hr_ck_p), .hr_ck_n(hr_ck_n),
+      .hr_dq_o(hr_dq_o), .hr_dq_t(hr_dq_t), .hr_dq_i(hr_dq_i),
+      .hr_rwds_o(hr_rwds_o), .hr_rwds_t(hr_rwds_t), .hr_rwds_i(hr_rwds_i)
+  );
+
+  // LED7 heartbeat on the core clock (held at zero until the MMCM has locked), LED6 HyperRAM
+  // identified, LED5 a HyperRAM read was not answered, 4:0 software (the monitor: 1 started,
+  // 3 self-test passed, all five self-test failed)
+  reg [24:0] hb;
+  always @(posedge clk or negedge locked)
+    if (!locked) hb <= 25'd0;
+    else         hb <= hb + 1'b1;
+  assign usrLed = {hb[24], hr_ready, hr_fault, soc_led[4:0]};
+endmodule

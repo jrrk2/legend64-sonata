@@ -72,7 +72,31 @@ enum { E_CTRL = 0x00, E_STATUS = 0x04, E_IRQ = 0x08, E_MAC_LO = 0x10, E_MAC_HI =
 #define ST_DDR_SOFT  (1u << 17)   // LiteDRAM: the memory is initialised and levelled by sdram_init()
 int sdram_init(void);             // LiteX's liblitedram, built from the LiteX sources (see Makefile)
 #define DDR_BASE   0x80000000UL
+// The board. -DSONATA: the lowRISC Sonata (fpga/rtl/legend64_sonata.sv): 8 MiB of HyperRAM, which
+// repeats through the gigabyte the SoC decodes; no Ethernet, no flash, no DDR3 to level. The
+// HyperRAM adapter's status is where the VC707's memory controller has its registers.
+#ifdef SONATA
+#define BOARD      "Sonata"
+#define DDR_SIZE   0x00800000UL
+#define NO_NET     1
+#define NO_FLASH   1
+#define NO_DDR_SOFT 1
+#define HR(i)      REG32(0x40000000 + 4 * (i))   // 0 ID0, 1 ID1, 2 CR0, 3 reads not answered, 4 writes with
+                                                 // the additional latency, 5 reads answered from the write
+                                                 // buffer, 6 controller cycles of the last write << 8 | read
+#else
+#define BOARD      "VC707"
 #define DDR_SIZE   0x40000000UL
+#endif
+// the memory test's dense part: how much is written and read back whole (a build for simulation
+// makes it small)
+#ifndef MEMTEST_DENSE
+#ifdef SONATA
+#define MEMTEST_DENSE DDR_SIZE
+#else
+#define MEMTEST_DENSE (4UL << 20)
+#endif
+#endif
 
 // The monitor's packet memory sits at the top of RAM, clear of anything it loads.
 #define NET_BASE   0xbfe00000UL
@@ -119,6 +143,13 @@ static void putdec(uint64_t v) {
   while (n) putch(b[--n]);
 }
 
+static void putsize(uint64_t bytes) {
+  static const char *const unit[] = {" bytes", " KiB", " MiB", " GiB"};
+  int u = 0;
+  while (u < 3 && !(bytes & 1023)) { bytes >>= 10; u++; }
+  putdec(bytes); puts_(unit[u]);
+}
+
 void trap_report(uint64_t cause, uint64_t epc, uint64_t tval) {
   puts_("\n*** trap: mcause="); puthex(cause, 16); puts_(" mepc="); puthex(epc, 16);
   puts_(" mtval="); puthex(tval, 16); puts_("\n");
@@ -131,17 +162,21 @@ static int memtest(void) {
   volatile uint64_t *m = (volatile uint64_t *)DDR_BASE;
   uint64_t bad = 0, t0 = MTIME;
   // dense: the first 4 MiB, far more than the 64 KiB cache, so every line goes out to DDR and back
-  const uint64_t dense = (4u << 20) / 8;
+  const uint64_t dense = MEMTEST_DENSE / 8;
   for (uint64_t i = 0; i < dense; i++) m[i] = mix(i);
   for (uint64_t i = 0; i < dense; i++) if (m[i] != mix(i)) { if (!bad++) { puts_("  first mismatch at "); puthex(DDR_BASE + 8 * i, 10); putch('\n'); } }
-  puts_("  dense 4 MiB: "); putdec(bad); puts_(" errors\n");
+  puts_("  dense "); putsize(MEMTEST_DENSE); puts_(": "); putdec(bad); puts_(" errors\n");
   // sparse: one word every 4 KiB across the whole gigabyte, catches address aliasing
-  uint64_t bad2 = 0;
+  uint64_t bad2 = 0, n2 = 0;
   // (not the pages the Ethernet rings and buffers are in: the MAC is already receiving into them)
+#ifdef NO_NET
+#define NET_PAGE(a) 0
+#else
 #define NET_PAGE(a) ((a) >= NET_BASE - DDR_BASE && (a) < NET_BASE - DDR_BASE + 0x20000)
-  for (uint64_t a = 0; a < DDR_SIZE; a += 4096) if (!NET_PAGE(a)) m[(a + (mix(a) & 0xff8)) / 8] = mix(a ^ 0x5555);
+#endif
+  for (uint64_t a = 0; a < DDR_SIZE; a += 4096) if (!NET_PAGE(a)) n2++, m[(a + (mix(a) & 0xff8)) / 8] = mix(a ^ 0x5555);
   for (uint64_t a = 0; a < DDR_SIZE; a += 4096) if (!NET_PAGE(a) && m[(a + (mix(a) & 0xff8)) / 8] != mix(a ^ 0x5555)) { if (!bad2++) { puts_("  first mismatch at "); puthex(DDR_BASE + a, 10); putch('\n'); } }
-  puts_("  sparse 1 GiB, 262112 words: "); putdec(bad2); puts_(" errors\n");
+  puts_("  sparse "); putsize(DDR_SIZE); puts_(", "); putdec(n2); puts_(" words: "); putdec(bad2); puts_(" errors\n");
   uint64_t bad3 = 0;
   volatile uint8_t *b = (volatile uint8_t *)(DDR_BASE + 0x100000);
   for (int i = 0; i < 4096; i++) b[i] = (uint8_t)(i * 7 + 3);
@@ -397,9 +432,18 @@ static void status(void) {
   uint32_t st = STATUS, es = ETH(E_STATUS);
   puts_("  clock "); putdec(CLOCK_HZ); puts_(CLOCK_MEAS ? " Hz measured (built for " : " Hz (built for ");
   putdec(CLOCK_BUILT); puts_("), build "); puthex(BUILD_ID, 8);
+#ifdef SONATA
+  (void)es;
+  puts_("\n  HyperRAM "); putsize(DDR_SIZE); puts_((st >> 16) & 1 ? ", ready" : ", NOT ready");
+  puts_(": ID0 "); puthex(HR(0), 4); puts_(" ID1 "); puthex(HR(1), 4); puts_(" CR0 "); puthex(HR(2), 4);
+  puts_(", "); putdec(HR(3)); puts_(" reads not answered, "); putdec(HR(4)); puts_(" writes with the additional latency");
+  puts_("\n  "); putdec(HR(5)); puts_(" reads from the write buffer; last read "); putdec(HR(6) & 0xff);
+  puts_(", last write "); putdec(HR(6) >> 8 & 0xff); puts_(" cycles on the bus");
+#else
   puts_(", DDR3 "); puts_((st >> 16) & 1 ? "calibrated" : "NOT calibrated");
   puts_("\n  ethernet 02:00:00:fa:b1:e5 192.168.1.51, link "); puts_(es & 1 ? "up" : "down");
   puts_(", pcs 0x"); puthex(es >> 16, 4);
+#endif
   {
     unsigned rn = MEM_RD_N, rc = MEM_RD_CYC, wn = MEM_WR_N, wc = MEM_WR_CYC, mx = MEM_MAX;
     puts_("\n  memory: "); putdec(rn); puts_(" line reads, "); putdec(rn ? (10 * (unsigned long)rc / rn) / 10 : 0); puts_(".");
@@ -407,6 +451,10 @@ static void status(void) {
     puts_("); "); putdec(wn); puts_(" writes, "); putdec(wn ? (10 * (unsigned long)wc / wn) / 10 : 0); puts_(".");
     putdec(wn ? (10 * (unsigned long)wc / wn) % 10 : 0); puts_(" cycles each (longest "); putdec(mx >> 16); puts_(")");
   }
+#ifdef NO_NET
+  putch('\n');
+  return;
+#endif
   puts_("\n  frames rx "); putdec(n_rx); puts_(" tx "); putdec(n_tx); puts_(" dropped "); putdec(ETH(E_DROPPED));
   puts_(", arp "); putdec(n_arp); puts_(", ping "); putdec(n_ping); puts_(", loaded "); putdec(n_load); puts_(" bytes\n");
 }
@@ -634,18 +682,22 @@ static void tftp_boot(void) {
 
 int main(void) {
   LEDS = 1;
-  puts_("\n\nlegend64 on VC707 - RV64GC boot monitor\n");
+  puts_("\n\nlegend64 on " BOARD " - RV64GC boot monitor\n");
   int ddr_bad = 0;
   (void)ddr_bad;
-#ifndef QUICK
+#if !defined(QUICK) && !defined(NO_DDR_SOFT)
   if (STATUS & ST_DDR_SOFT) {
     ddr_bad = !sdram_init();
     puts_(ddr_bad ? "DDR3 INITIALISATION FAILED\n" : "DDR3 ready\n");
   }
 #endif
+#ifndef NO_NET
   eth_init();
+#endif
   status();
+#ifndef NO_FLASH
   flash_id();
+#endif
 #ifndef QUICK
   puts_("memory test:\n");
   int bad = ddr_bad | memtest();
@@ -655,8 +707,10 @@ int main(void) {
   selftest_failed = bad;
   puts_(bad ? "SELF-TEST FAILED\n" : "self-test passed\n");
 #endif
+#ifndef NO_NET
   arp_send(0, 0, my_ip);   // gratuitous ARP announces the address
-#if !defined(QUICK) || defined(AUTOBOOT)
+#endif
+#if (!defined(QUICK) || defined(AUTOBOOT)) && !defined(NO_NET)
   if (!selftest_failed) {
     puts_("booting from the network in 3 s; any key for the prompt\n");
     if (wait_for(0, 3000) == 1) tftp_boot();
@@ -664,21 +718,27 @@ int main(void) {
 #endif
   puts_("> ");
   for (;;) {
+#ifndef NO_NET
     eth_poll();
     if (boot_entry) boot(boot_entry, boot_arg);
     if (fj.pending) { putch('\n'); flash_job(); puts_("> "); }
+#endif
     int c = getch_nb();
     if (c < 0) continue;
     if (c == 'i') { putch('\n'); status(); }
     else if (c == 'm') { putch('\n'); memtest(); }
-#ifndef QUICK
+#if !defined(QUICK) && !defined(NO_DDR_SOFT)
     else if (c == 'd' && (STATUS & ST_DDR_SOFT)) { putch('\n'); eth_stop(); sdram_init(); eth_init(); }
 #endif
     else if (c == 'f') { putch('\n'); fpcheck(); }
+#ifndef NO_NET
     else if (c == 'b') { putch('\n'); loader_seen = 0; tftp_boot(); }
-    else if (c == 'F') { putch('\n'); flash_id(); }
     else if (c == 'U') { putch('\n'); loader_seen = 0; tftp_flash(); }
+#endif
+#ifndef NO_FLASH
+    else if (c == 'F') { putch('\n'); flash_id(); }
     else if (c == 'R') { putch('\n'); reconfigure(); }
+#endif
     else if (c == 'L') serial_load();
     else if (c == 'g') boot((void (*)(uint64_t, uint64_t))DDR_BASE, 0);
     else continue;

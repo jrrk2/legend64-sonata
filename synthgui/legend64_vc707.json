@@ -73,6 +73,7 @@
     "../fpga/rtl/legend64_soc.sv",
     "../fpga/rtl/legend_sgmii.sv",
     "../fpga/rtl/legend64_vc707.sv",
+    "../fpga/rtl/legend_freq.sv",
     "../fpga/rtl/legend_flash.sv",
     "../build/synthgui/litedram_core_open.v",
     "{root}/projects/vc707_ethmin-src/liteeth_sgmii_phy.v",

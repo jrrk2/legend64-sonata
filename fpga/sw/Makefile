@@ -38,6 +38,24 @@ $(OUT)/boot_quick.hex: crt0.S monitor.c ../../sw/common/libmin.c link.ld
 	$(P)gcc $(CFLAGS) -DQUICK -T link.ld -Wl,--no-warn-rwx-segments -o $(OUT)/boot_quick.elf crt0.S monitor.c ../../sw/common/libmin.c
 	$(P)objcopy -O binary $(OUT)/boot_quick.elf $(OUT)/boot_quick.bin
 	python3 ../../sw/common/bin2hex.py $(OUT)/boot_quick.bin $@ 8
+
+# The monitor for the Sonata board (fpga/rtl/legend64_sonata.sv): 8 MiB of HyperRAM, no network,
+# no flash, no DDR3 code.  boot_sonata_sim.hex is the same with a short dense memory test, for
+# simulation only (fpga/tb/tb_sonata.sv); the board image tests all 8 MiB.
+SONATA_SIM_DENSE ?= (256UL << 10)
+$(OUT)/boot_sonata.hex: crt0.S monitor.c ../../sw/common/libmin.c link.ld
+	@mkdir -p $(OUT)
+	$(P)gcc $(CFLAGS) -DSONATA -T link.ld -Wl,--no-warn-rwx-segments -Wl,--gc-sections -o $(OUT)/boot_sonata.elf crt0.S monitor.c ../../sw/common/libmin.c
+	$(P)objcopy -O binary $(OUT)/boot_sonata.elf $(OUT)/boot_sonata.bin
+	python3 ../../sw/common/bin2hex.py $(OUT)/boot_sonata.bin $@ 8
+	$(P)objdump -d $(OUT)/boot_sonata.elf > $(OUT)/boot_sonata.dis
+	@$(P)size $(OUT)/boot_sonata.elf
+$(OUT)/boot_sonata_sim.hex: crt0.S monitor.c ../../sw/common/libmin.c link.ld
+	@mkdir -p $(OUT)
+	$(P)gcc $(CFLAGS) -DSONATA '-DMEMTEST_DENSE=$(SONATA_SIM_DENSE)' -T link.ld -Wl,--no-warn-rwx-segments -Wl,--gc-sections -o $(OUT)/boot_sonata_sim.elf crt0.S monitor.c ../../sw/common/libmin.c
+	$(P)objcopy -O binary $(OUT)/boot_sonata_sim.elf $(OUT)/boot_sonata_sim.bin
+	python3 ../../sw/common/bin2hex.py $(OUT)/boot_sonata_sim.bin $@ 8
+sonata: $(OUT)/boot_sonata.hex $(OUT)/boot_sonata_sim.hex
 .DEFAULT_GOAL := all
 all: $(OUT)/boot.hex $(OUT)/boot_quick.hex
 

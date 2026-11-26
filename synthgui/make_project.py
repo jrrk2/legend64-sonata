@@ -54,7 +54,7 @@ sources = [
     '../rtl/legend64.sv', '../rtl/legend64_rvc.sv', '../rtl/legend64_fpu.sv',
     '../fpga/rtl/legend_uart16550.sv', '../fpga/rtl/legend_plic.sv', '../fpga/rtl/legend_eth.sv',
     '../fpga/rtl/legend_ram.sv', '../fpga/rtl/legend_cache.sv', '../fpga/rtl/litedram_line_adapter.sv',
-    '../fpga/rtl/legend64_soc.sv', '../fpga/rtl/legend_sgmii.sv', '../fpga/rtl/legend64_vc707.sv',
+    '../fpga/rtl/legend64_soc.sv', '../fpga/rtl/legend_sgmii.sv', '../fpga/rtl/legend64_vc707.sv', '../fpga/rtl/legend_freq.sv',
     '../fpga/rtl/legend_flash.sv',                  # legend_reconfig.sv (ICAPE2) is left out: RECONFIG=0 below
 
     '../build/synthgui/' + ('litedram_core_open_%s.v' % args.out if args.litedram else 'litedram_core_open.v'),   # written below

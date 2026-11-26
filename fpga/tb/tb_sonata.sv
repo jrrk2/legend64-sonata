@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: Apache-2.0
+// legend64_sonata_sys (the SoC, the cache, the HyperRAM line adapter and controller: all of the
+// Sonata top but the MMCM and the pad buffers) against the W956 HyperRAM model, running the monitor.
+// The console is read from the uart_tx PIN at the nominal baud rate, in real time, so the baud
+// rate the UART derives from the measured clock is checked too; after the prompt an 'i' is sent
+// on uart_rx and the answer awaited.
+//   +T=<clk period ns> +RD=<capture phase, degrees> +max_ms=<simulated ms>
+// The parameters MULT/DIV say what the clock is to the 25 MHz reference (T = 40 * DIV / MULT).
+`timescale 1ns/1ps
+module tb;
+  parameter int unsigned CLK_HZ = 50_000_000;
+  parameter int unsigned BAUD = 115_200;
+  parameter int HR_LATENCY = 3;
+  parameter logic [15:0] HR_CR0 = 16'h8FE7;
+  parameter BOOT_HEX = "build/fpga/boot_sonata_sim.hex";
+  parameter int CACHE_LINES_LOG2 = 10;
+  real T = 20.0, RD = 98.4375, TCO = 3.0, TIN = 1.0, v, max_ms = 2000.0;
+  localparam real BIT = 1.0e9 / BAUD;
+
+  reg clk = 0, clk270 = 0, clk_rd = 0, ref_clk = 0, rst = 1, ref_rst = 1;
+  initial begin
+    if ($value$plusargs("T=%f", v)) T = v;
+    if ($value$plusargs("RD=%f", v)) RD = v;
+    if ($value$plusargs("max_ms=%f", v)) max_ms = v;
+    forever #(T / 2.0) clk = ~clk;
+  end
+  always @(clk) clk270 <= #(0.75 * T) clk;
+  always @(clk) clk_rd <= #(RD / 360.0 * T) clk;
+  always #20 ref_clk = ~ref_clk;         // the board's 25 MHz oscillator
+
+  wire uart_tx, hr_ready, hr_fault;
+  reg  uart_rx = 1;
+  wire [7:0] led;
+  wire h_rst_n, h_cs_n, h_ck_p, h_ck_n, h_dq_t, h_rwds_o, h_rwds_t;
+  wire [7:0] h_dq_o;
+  reg  [7:0] i_dq = 0;
+  reg  i_rwds = 1;
+
+  legend64_sonata_sys #(.CLK_HZ(CLK_HZ), .REF_HZ(25_000_000), .BAUD(BAUD), .BUILD_ID(32'h50a7_0001),
+                        .BOOT_HEX(BOOT_HEX), .CACHE_LINES_LOG2(CACHE_LINES_LOG2),
+                        .HR_LATENCY(HR_LATENCY), .HR_CR0(HR_CR0)) dut (
+      .clk, .clk270, .clk_rd, .rst, .ref_clk, .ref_rst,
+      .uart_tx, .uart_rx, .led, .hr_ready, .hr_fault,
+      .hr_rst_n(h_rst_n), .hr_cs_n(h_cs_n), .hr_ck_p(h_ck_p), .hr_ck_n(h_ck_n),
+      .hr_dq_o(h_dq_o), .hr_dq_t(h_dq_t), .hr_dq_i(i_dq),
+      .hr_rwds_o(h_rwds_o), .hr_rwds_t(h_rwds_t), .hr_rwds_i(i_rwds)
+  );
+
+  // ---------------------------------------------------------------- the HyperRAM and the board
+  // (as sonata_hyperram_ddr/sim/tb_cache.sv: TCO from the FPGA's clock to the pad, TIN back)
+  reg d_cs_n = 1, d_ck = 0, d_hdrv = 0, d_hrdrv = 0, d_hrwds = 0;
+  reg [7:0] d_hdq = 0;
+  always @(h_cs_n) d_cs_n <= #(TCO) h_cs_n;
+  always @(h_ck_p) d_ck <= #(TCO) h_ck_p;
+  always @(h_dq_o) d_hdq <= #(TCO) h_dq_o;
+  always @(h_dq_t) d_hdrv <= #(TCO) ~h_dq_t;
+  always @(h_rwds_t) d_hrdrv <= #(TCO) ~h_rwds_t;
+  always @(h_rwds_o) d_hrwds <= #(TCO) h_rwds_o;
+  wire [7:0] m_dq_o;
+  wire m_dq_oe, m_rwds_o, m_rwds_oe;
+  wire [7:0] d_dq = d_hdrv ? d_hdq : m_dq_oe ? m_dq_o : 8'hA5;
+  wire d_rwds = d_hrdrv ? d_hrwds : m_rwds_oe ? m_rwds_o : 1'b1;
+  always @(d_dq) i_dq <= #(TIN) d_dq;
+  always @(d_rwds) i_rwds <= #(TIN) d_rwds;
+  wire [31:0] violations, n_x2, n_trans;
+  w956_model #(.AW(22)) ram (
+      .rstn(h_rst_n), .ck(d_ck), .csn(d_cs_n),
+      .dq_i(d_dq), .host_dq_drv(d_hdrv), .dq_o(m_dq_o), .dq_oe(m_dq_oe),
+      .rwds_i(d_rwds), .host_rwds_drv(d_hrdrv), .rwds_o(m_rwds_o), .rwds_oe(m_rwds_oe),
+      .violations(violations), .n_x2(n_x2), .n_trans(n_trans)
+  );
+
+  // ---------------------------------------------------------------- console, from the pin
+  string line = "";
+  int frame_errors = 0, chars = 0, prompts = 0;
+  bit passed = 0, failed = 0;
+  realtime t_first = 0;
+  reg [7:0] ch;
+  always @(negedge uart_tx) begin
+    #(1.5 * BIT);
+    for (int i = 0; i < 8; i++) begin ch[i] = uart_tx; #(BIT); end
+    if (!uart_tx) frame_errors++;
+    if (chars == 0) t_first = $realtime;
+    chars++;
+    $write("%c", ch); $fflush();
+    if (ch == 8'h0a) line = ""; else line = {line, string'(ch)};
+    if (line == "self-test passed") passed = 1;
+    if (line == "SELF-TEST FAILED") failed = 1;
+    if (line == "> ") prompts++;
+    wait (uart_tx);
+  end
+  task automatic send(input byte c);
+    uart_rx = 0; #(BIT);
+    for (int i = 0; i < 8; i++) begin uart_rx = c[i]; #(BIT); end
+    uart_rx = 1; #(BIT);
+  endtask
+
+  initial begin
+    repeat (20) @(posedge clk);
+    rst <= 0; ref_rst <= 0;
+    fork
+      begin #(max_ms * 1.0e6); $display("\n@@ timeout"); end
+      begin
+        wait (prompts == 1);
+        #(2 * BIT) send("i");
+        wait (prompts == 2);
+        #(2 * BIT);
+      end
+    join_any
+    $display("\n@@ %s: self-test %s, prompts %0d, chars %0d, framing errors %0d, first character at %0.1f ms, end at %0.1f ms",
+             (passed && !failed && prompts == 2 && frame_errors == 0 && violations == 0 && !hr_fault) ? "PASS" : "FAIL",
+             passed ? "passed" : failed ? "FAILED" : "not seen", prompts, chars, frame_errors, t_first / 1.0e6, $realtime / 1.0e6);
+    $display("@@ measured clock %0d Hz; HyperRAM: %0d transactions, %0d with the additional latency, %0d model violations, reads not answered %0d",
+             dut.clk_meas_hz, n_trans, n_x2, violations, dut.touts);
+    $display("@@ cache: %0d line reads (%0d cycles, longest %0d), %0d line writes (%0d cycles, longest %0d)",
+             dut.u_soc.st_rd_n, dut.u_soc.st_rd_cyc, dut.u_soc.st_rd_max, dut.u_soc.st_wr_n, dut.u_soc.st_wr_cyc, dut.u_soc.st_wr_max);
+    $finish;
+  end
+endmodule
