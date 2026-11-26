@@ -43,8 +43,14 @@ module tb;
       .uart_tx, .uart_rx, .led, .hr_ready, .hr_fault,
       .hr_rst_n(h_rst_n), .hr_cs_n(h_cs_n), .hr_ck_p(h_ck_p), .hr_ck_n(h_ck_n),
       .hr_dq_o(h_dq_o), .hr_dq_t(h_dq_t), .hr_dq_i(i_dq),
-      .hr_rwds_o(h_rwds_o), .hr_rwds_t(h_rwds_t), .hr_rwds_i(i_rwds)
+      .hr_rwds_o(h_rwds_o), .hr_rwds_t(h_rwds_t), .hr_rwds_i(i_rwds),
+      .spi_sck(f_sck), .spi_cs_n(f_cs_n), .spi_mosi(f_mosi), .spi_miso(f_miso)
   );
+  // the serial flash; +flload=<hex of bytes> gives it contents (scripts/flimage.py: header and boot image)
+  wire f_sck, f_cs_n, f_mosi, f_miso;
+  spiflash_model flash (.cs_n(f_cs_n), .sck(f_sck), .mosi(f_mosi), .miso(f_miso));
+  string flfile;
+  initial if ($value$plusargs("flload=%s", flfile)) begin #1; $readmemh(flfile, flash.mem); end
 
   // ---------------------------------------------------------------- the HyperRAM and the board
   // (as sonata_hyperram_ddr/sim/tb_cache.sv: TCO from the FPGA's clock to the pad, TIN back)
@@ -117,6 +123,16 @@ module tb;
       begin #(max_ms * 1.0e6); $display("\n@@ timeout"); end
       begin
         wait (prompts == 1);
+        if ($test$plusargs("flashtest")) begin   // +flashtest: load 700 bytes over the serial line, write them to the
+          automatic byte unsigned sum = 0;       // flash ('W'), read them back and start them ('b'); to the time limit
+          #(2 * BIT) send("L"); send(8'hbc); send(8'h02); send(8'h00); send(8'h00);
+          for (int i = 0; i < 700; i++) begin automatic byte unsigned b = 8'((i * 37 + 11) ^ (i >> 3)); send(b); sum += b; end
+          send(sum);
+          wait (prompts == 2); #(2 * BIT) send("F");
+          wait (prompts == 3); #(2 * BIT) send("W");
+          wait (prompts == 4); #(2 * BIT) send("b");
+          wait (0);
+        end
         if (go) begin               // +go: start what +hrload put in the HyperRAM, and run to the time limit
           #(2 * BIT) send("g");
           wait (0);

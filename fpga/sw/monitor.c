@@ -459,6 +459,7 @@ static void status(void) {
   puts_(", arp "); putdec(n_arp); puts_(", ping "); putdec(n_ping); puts_(", loaded "); putdec(n_load); puts_(" bytes\n");
 }
 
+static uint32_t img_len;      // the image last loaded over the serial line (what 'W' writes to the flash)
 static void serial_load(void) {
   uint32_t len = 0;
   for (int i = 0; i < 4; i++) len |= (uint32_t)getch() << (8 * i);
@@ -467,6 +468,7 @@ static void serial_load(void) {
   for (uint32_t i = 0; i < len; i++) { uint8_t c = getch(); p[i] = c; sum += c; }
   uint8_t want = getch();
   puts_("loaded "); putdec(len); puts_(sum == want ? " bytes, sum OK\n" : " bytes, SUM MISMATCH\n");
+  img_len = sum == want ? len : 0;
 }
 
 // A device tree handed to the next stage is given this machine's clock: the timebase and the
@@ -683,6 +685,87 @@ static void tftp_boot(void) {
   boot_arg = boot_files[n - 1].addr;
 }
 
+// Start what is in memory. A device tree loaded with the image, 0x1f0000 into memory (just below where the
+// kernel goes), is passed on.
+static void go_image(void) {
+  uint64_t dt = DDR_BASE + 0x1f0000;
+  boot((void (*)(uint64_t, uint64_t))DDR_BASE, be32((const uint8_t *)dt) == 0xd00dfeed ? dt : 0);
+}
+
+#ifdef SONATA
+// ---------------------------------------------------------------- the board's serial flash (W25Q256, 32 MiB)
+// One byte at a time through the SPI register beside the HyperRAM status (legend64_sonata.sv). The boot image is
+// kept as a header in the first page (magic, length, 32-bit sum of the bytes) and the image from 0x1000 on;
+// 'W' writes the image last loaded over the serial line, 'b' reads it back into memory and starts it, and after
+// reset it is started by itself if the header is there and no key is pressed.
+#define SPI_DATA   REG32(0x40000040)
+#define SPI_CTL    REG32(0x40000044)
+#define SPI_DIV    1                       /* sck = clk / 4 */
+#define SF_MAGIC   0x5334364cu             /* "L64S" */
+#define SF_DATA    0x1000u
+static uint8_t spi(uint8_t b) { SPI_DATA = b; return (uint8_t)SPI_DATA; }
+static void spi_sel(int on) { SPI_CTL = (SPI_DIV << 8) | (on ? 0 : 1); }
+static void sf_addr(uint8_t cmd, uint32_t a) { spi(cmd); spi(a >> 24); spi(a >> 16); spi(a >> 8); spi(a); }
+static uint32_t sflash_id(void) {
+  spi_sel(1); spi(0x9f); uint32_t id = spi(0) << 16; id |= spi(0) << 8; id |= spi(0); spi_sel(0);
+  puts_("  flash ID "); puthex(id, 6); puts_(id == 0xef4019 ? " (W25Q256)\n" : "\n");
+  return id;
+}
+static void sf_wait(void) { uint8_t st; do { spi_sel(1); spi(0x05); st = spi(0); spi_sel(0); } while (st & 1); }
+static void sf_wren(void) { spi_sel(1); spi(0x06); spi_sel(0); }
+static void sf_read(uint32_t a, uint8_t *p, uint32_t n) {
+  spi_sel(1); sf_addr(0x13, a);
+  for (uint32_t i = 0; i < n; i++) p[i] = spi(0);
+  spi_sel(0);
+}
+static void sf_program(uint32_t a, const uint8_t *p, uint32_t n) {     // within one 256-byte page
+  sf_wren(); spi_sel(1); sf_addr(0x12, a);
+  for (uint32_t i = 0; i < n; i++) spi(p[i]);
+  spi_sel(0); sf_wait();
+}
+static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static void sflash_write_image(void) {
+  const uint8_t *img = (const uint8_t *)DDR_BASE;
+  if (!img_len) { puts_("  nothing loaded ('L' first)\n"); return; }
+  if (sflash_id() != 0xef4019) { puts_("  not the flash this was written for: nothing written\n"); return; }
+  uint32_t sum = 0, end = SF_DATA + img_len;
+  for (uint32_t i = 0; i < img_len; i++) sum += img[i];
+  puts_("  erasing "); putdec((end + 0xffff) >> 16); puts_(" blocks of 64 KiB");
+  for (uint32_t a = 0; a < end; a += 0x10000) { sf_wren(); spi_sel(1); sf_addr(0xdc, a); spi_sel(0); sf_wait(); putch('.'); }
+  puts_("\n  writing "); putdec(img_len); puts_(" bytes");
+  for (uint32_t o = 0; o < img_len; o += 256) {
+    sf_program(SF_DATA + o, img + o, img_len - o < 256 ? img_len - o : 256);
+    if ((o & 0xffff) == 0) putch('.');
+  }
+  uint8_t h[12];
+  for (int i = 0; i < 4; i++) { h[i] = SF_MAGIC >> (8 * i); h[4 + i] = img_len >> (8 * i); h[8 + i] = sum >> (8 * i); }
+  sf_program(0, h, 12);                    // the header last: an interrupted write leaves no valid image
+  uint8_t b[256]; uint32_t back = 0;
+  for (uint32_t o = 0; o < img_len; o += 256) {
+    uint32_t n = img_len - o < 256 ? img_len - o : 256;
+    sf_read(SF_DATA + o, b, n);
+    for (uint32_t i = 0; i < n; i++) back += b[i];
+  }
+  puts_(back == sum ? "\n  read back: sum OK\n" : "\n  read back: SUM MISMATCH\n");
+}
+static int sflash_header(uint32_t *len, uint32_t *sum) {
+  uint8_t h[12]; sf_read(0, h, 12);
+  *len = le32(h + 4); *sum = le32(h + 8);
+  return le32(h) == SF_MAGIC && *len != 0 && *len <= DDR_SIZE;
+}
+static int sflash_load_image(void) {
+  uint32_t len, want, sum = 0;
+  if (!sflash_header(&len, &want)) { puts_("  no boot image in the flash\n"); return 0; }
+  uint8_t *img = (uint8_t *)DDR_BASE;
+  uint64_t t0 = MTIME;
+  sf_read(SF_DATA, img, len);
+  for (uint32_t i = 0; i < len; i++) sum += img[i];
+  puts_("  "); putdec(len); puts_(" bytes from the flash in "); putdec((MTIME - t0) / (CLOCK_HZ / 1000));
+  puts_(sum == want ? " ms, sum OK\n" : " ms, SUM MISMATCH: not started\n");
+  return sum == want;
+}
+#endif
+
 int main(void) {
   LEDS = 1;
   puts_("\n\nlegend64 on " BOARD " - RV64GC boot monitor\n");
@@ -719,6 +802,16 @@ int main(void) {
     if (wait_for(0, 3000) == 1) tftp_boot();
   }
 #endif
+#ifdef SONATA
+  { uint32_t len, sum;
+    if (sflash_header(&len, &sum)) {
+      puts_("boot image in the flash: starting in 2 s; any key for the prompt\n");
+      uint64_t t0 = MTIME; int key = 0;
+      while (MTIME - t0 < 2 * (uint64_t)CLOCK_HZ) if (getch_nb() >= 0) { key = 1; break; }
+      if (!key && sflash_load_image()) go_image();
+    }
+  }
+#endif
   puts_("> ");
   for (;;) {
 #ifndef NO_NET
@@ -743,11 +836,12 @@ int main(void) {
     else if (c == 'R') { putch('\n'); reconfigure(); }
 #endif
     else if (c == 'L') serial_load();
-    else if (c == 'g') {
-      // a device tree loaded with the image, 0x1f0000 into memory (just below where the kernel goes), is passed on
-      uint64_t dt = DDR_BASE + 0x1f0000;
-      boot((void (*)(uint64_t, uint64_t))DDR_BASE, be32((const uint8_t *)dt) == 0xd00dfeed ? dt : 0);
-    }
+    else if (c == 'g') go_image();
+#ifdef SONATA
+    else if (c == 'F') { putch('\n'); sflash_id(); }
+    else if (c == 'W') { putch('\n'); sflash_write_image(); }
+    else if (c == 'b') { putch('\n'); if (sflash_load_image()) go_image(); }
+#endif
     else continue;
     puts_("> ");
   }

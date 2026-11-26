@@ -17,6 +17,6 @@ ssh $host "stty -F $tty $baud raw -echo
   ~/synthgui/build-deps/prefix/bin/openFPGALoader -c ft4232 ~/legend64-sonata/$(basename "$bit") 2>&1 | grep -av '^Load SRAM' | tail -2
   stty -F $tty $baud raw -echo; (timeout $((secs + 200)) cat $tty > ~/legend64-sonata/console.log &) ; sleep 6
   t0=\$(date +%s); cat ~/legend64-sonata/payload.bin > $tty; echo \"image sent in \$((\$(date +%s) - t0)) s\"; sleep 2
-  printf g > $tty; sleep $secs
+  printf %s "${SONATA_KEYS:-g}" > $tty; sleep $secs
   if [ -n '$typed' ]; then printf '%b' '$typed' > $tty; sleep 8; fi
   tr -d '\r' < ~/legend64-sonata/console.log"

@@ -50,7 +50,12 @@ module legend64_sonata_sys #(
     input  wire [7:0]  hr_dq_i,
     output wire        hr_rwds_o,
     output wire        hr_rwds_t,
-    input  wire        hr_rwds_i
+    input  wire        hr_rwds_i,
+    // the serial flash (W25Q256, 32 MB): single-bit SPI
+    output wire        spi_sck,
+    output wire        spi_cs_n,
+    output wire        spi_mosi,
+    input  wire        spi_miso
 );
   localparam int MEM_ADDR_BITS = 23;     // 8 MiB
 
@@ -83,15 +88,35 @@ module legend64_sonata_sys #(
   wire [13:0]  dcsr_addr;
   wire [31:0]  dcsr_wdata;
   reg  [31:0]  dcsr_rdata;
+  // ... and the serial flash, one byte at a time: +0x40 write a byte to send (the access is answered when its
+  // eight bits are done), read the byte that came back; +0x44 bit 0 the chip select (1 = not selected),
+  // bits 15:8 the clock divider (sck = clk / (2 * (div + 1))).
+  wire        spi_busy;
+  wire [7:0]  spi_rx;
+  reg         spi_cs_q = 1'b1, spi_once;
+  reg  [7:0]  spi_div = 8'd1;
+  wire        spi_data  = dcsr_req && dcsr_addr[4:0] == 5'd16;
+  wire        spi_start = spi_data && dcsr_we && !spi_busy && !spi_once;
+  wire        dcsr_ack  = dcsr_req && !(spi_data && dcsr_we && (spi_busy || !spi_once));
+  legend_spi u_spi (.clk(clk), .rst(rst), .start(spi_start), .tx(dcsr_wdata[7:0]), .div(spi_div),
+                    .busy(spi_busy), .rx(spi_rx), .sck(spi_sck), .mosi(spi_mosi), .miso(spi_miso));
+  assign spi_cs_n = spi_cs_q;
   always @(posedge clk) begin
-    case (dcsr_addr[2:0])
-      3'd0:    dcsr_rdata <= {16'h0, id0};
-      3'd1:    dcsr_rdata <= {16'h0, id1};
-      3'd2:    dcsr_rdata <= {16'h0, cr0};
-      3'd3:    dcsr_rdata <= {16'h0, touts};
-      3'd4:    dcsr_rdata <= {16'h0, lat2x};
-      3'd5:    dcsr_rdata <= buf_hits;
-      3'd6:    dcsr_rdata <= {16'h0, dev_wr_cyc, dev_rd_cyc};
+    if (!dcsr_req) spi_once <= 1'b0; else if (spi_start) spi_once <= 1'b1;
+    if (rst) begin spi_cs_q <= 1'b1; spi_div <= 8'd1; spi_once <= 1'b0; end
+    else if (dcsr_req && dcsr_we && dcsr_addr[4:0] == 5'd17) begin spi_cs_q <= dcsr_wdata[0]; spi_div <= dcsr_wdata[15:8]; end
+  end
+  always @(posedge clk) begin
+    case (dcsr_addr[4:0])
+      5'd16:   dcsr_rdata <= {spi_busy, 23'h0, spi_rx};
+      5'd17:   dcsr_rdata <= {16'h0, spi_div, 7'h0, spi_cs_q};
+      5'd0:    dcsr_rdata <= {16'h0, id0};
+      5'd1:    dcsr_rdata <= {16'h0, id1};
+      5'd2:    dcsr_rdata <= {16'h0, cr0};
+      5'd3:    dcsr_rdata <= {16'h0, touts};
+      5'd4:    dcsr_rdata <= {16'h0, lat2x};
+      5'd5:    dcsr_rdata <= buf_hits;
+      5'd6:    dcsr_rdata <= {16'h0, dev_wr_cyc, dev_rd_cyc};
       default: dcsr_rdata <= 32'h0;
     endcase
   end
@@ -110,7 +135,7 @@ module legend64_sonata_sys #(
       .mem_req(mem_req), .mem_we(mem_we), .mem_addr(mem_addr), .mem_wdata(mem_wdata),
       .mem_ack(mem_ack), .mem_rdata(mem_rdata),
       .dcsr_req(dcsr_req), .dcsr_we(dcsr_we), .dcsr_addr(dcsr_addr), .dcsr_wdata(dcsr_wdata),
-      .dcsr_ack(dcsr_req), .dcsr_rdata(dcsr_rdata),
+      .dcsr_ack(dcsr_ack), .dcsr_rdata(dcsr_rdata),
       .uart_tx(uart_tx), .uart_rx(uart_rx), .led(led), .dip(8'h00), .btn(5'h00),
       // no Ethernet: the MAC's clocks are this clock, its streams idle
       .mac_clk(clk), .mac_rst(rst), .mac_tx_clk(clk), .mac_tx_rst(rst), .tx_pcs_frames(16'h0),
@@ -142,6 +167,13 @@ module legend64_sonata #(
     output wire [7:0]  usrLed,
     output wire        ser0_tx,
     input  wire        ser0_rx,
+    // the application flash; d2 and d3 (write protect, hold) are held high
+    output wire        appspi_clk,
+    output wire        appspi_cs,
+    output wire        appspi_d0,
+    input  wire        appspi_d1,
+    output wire        appspi_d2,
+    output wire        appspi_d3,
     inout  wire [7:0]  hyperram_dq,
     inout  wire        hyperram_rwds,
     output wire        hyperram_ckp,
@@ -216,8 +248,11 @@ module legend64_sonata #(
       .uart_tx(ser0_tx), .uart_rx(ser0_rx), .led(soc_led), .hr_ready(hr_ready), .hr_fault(hr_fault),
       .hr_rst_n(hr_rst_n), .hr_cs_n(hr_cs_n), .hr_ck_p(hr_ck_p), .hr_ck_n(hr_ck_n),
       .hr_dq_o(hr_dq_o), .hr_dq_t(hr_dq_t), .hr_dq_i(hr_dq_i),
-      .hr_rwds_o(hr_rwds_o), .hr_rwds_t(hr_rwds_t), .hr_rwds_i(hr_rwds_i)
+      .hr_rwds_o(hr_rwds_o), .hr_rwds_t(hr_rwds_t), .hr_rwds_i(hr_rwds_i),
+      .spi_sck(appspi_clk), .spi_cs_n(appspi_cs), .spi_mosi(appspi_d0), .spi_miso(appspi_d1)
   );
+  assign appspi_d2 = 1'b1;
+  assign appspi_d3 = 1'b1;
 
   // LED7 heartbeat on the core clock (held at zero until the MMCM has locked), LED6 HyperRAM
   // identified, LED5 a HyperRAM read was not answered, 4:0 software (the monitor: 1 started,
