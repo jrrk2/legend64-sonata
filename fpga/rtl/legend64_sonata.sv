@@ -137,6 +137,8 @@ module legend64_sonata_sys #(
   reg  [7:0]  spi_div = 8'd1;
   wire        spi_data  = dcsr_req && dcsr_addr[13:11] != 3'b001 && dcsr_addr[4:0] == 5'd16;
   wire        spi_start = spi_data && dcsr_we && !spi_busy && !spi_once;
+  legend_spi u_spi (.clk(clk), .rst(rst), .start(spi_start), .tx(dcsr_wdata[7:0]), .div(spi_div),
+                    .busy(spi_busy), .rx(spi_rx), .sck(mon_sck), .mosi(mon_mosi), .miso(spi_miso));
   // The Ethernet controller's SPI host is the one of the earlier Sonata Linux design, as it is: spi_wb (with
   // spi_core and spi_buf_ram, fpga/rtl/sonata_spi/, unchanged) and the register map Linux's spi-opentitan driver
   // expects, an 8 KiB window at 0x4000_2000 (registers, +0x1000 the transmit buffer, +0x1800 the receive buffer).
