@@ -29,6 +29,8 @@ module tb;
   always #20 ref_clk = ~ref_clk;         // the board's 25 MHz oscillator
 
   wire uart_tx, hr_ready, hr_fault;
+  wire e_sck, e_cs_n, e_mosi, e_miso, e_rst_n, e_int_n;
+  wire f_sck, f_cs_n, f_mosi, f_miso;
   reg  uart_rx = 1;
   wire [7:0] led;
   wire h_rst_n, h_cs_n, h_ck_p, h_ck_n, h_dq_t, h_rwds_o, h_rwds_t;
@@ -44,10 +46,12 @@ module tb;
       .hr_rst_n(h_rst_n), .hr_cs_n(h_cs_n), .hr_ck_p(h_ck_p), .hr_ck_n(h_ck_n),
       .hr_dq_o(h_dq_o), .hr_dq_t(h_dq_t), .hr_dq_i(i_dq),
       .hr_rwds_o(h_rwds_o), .hr_rwds_t(h_rwds_t), .hr_rwds_i(i_rwds),
-      .spi_sck(f_sck), .spi_cs_n(f_cs_n), .spi_mosi(f_mosi), .spi_miso(f_miso)
+      .spi_sck(f_sck), .spi_cs_n(f_cs_n), .spi_mosi(f_mosi), .spi_miso(f_miso),
+      .eth_sck(e_sck), .eth_cs_n(e_cs_n), .eth_mosi(e_mosi), .eth_miso(e_miso), .eth_rst_n(e_rst_n), .eth_int_n(e_int_n)
   );
+  // the Ethernet controller's SPI side; with +ethtest the monitor's 'e' is sent after the prompt and its answer awaited
+  ksz8851_model eth (.rst_n(e_rst_n), .cs_n(e_cs_n), .sck(e_sck), .mosi(e_mosi), .miso(e_miso), .int_n(e_int_n));
   // the serial flash; +flload=<hex of bytes> gives it contents (scripts/flimage.py: header and boot image)
-  wire f_sck, f_cs_n, f_mosi, f_miso;
   spiflash_model flash (.cs_n(f_cs_n), .sck(f_sck), .mosi(f_mosi), .miso(f_miso));
   string flfile;
   initial if ($value$plusargs("flload=%s", flfile)) begin #1; $readmemh(flfile, flash.mem); end
@@ -79,7 +83,7 @@ module tb;
   // ---------------------------------------------------------------- console, from the pin
   string line = "";
   int frame_errors = 0, chars = 0, prompts = 0;
-  bit passed = 0, failed = 0;
+  bit passed = 0, failed = 0, eth_ok = 0;
   realtime t_first = 0;
   reg [7:0] ch;
   always @(negedge uart_tx) begin
@@ -92,6 +96,7 @@ module tb;
     if (ch == 8'h0a) line = ""; else line = {line, string'(ch)};
     if (line == "self-test passed") passed = 1;
     if (line == "SELF-TEST FAILED") failed = 1;
+    if (line == "  Ethernet controller: OK") eth_ok = 1;
     if (line == "> ") prompts++;
     wait (uart_tx);
   end
@@ -134,6 +139,14 @@ module tb;
           wait (prompts == 3); #(2 * BIT) send("W");
           wait (prompts == 4); #(2 * BIT) send("b");
           wait (0);
+        end
+        if ($test$plusargs("ethtest")) begin     // +ethtest: the monitor's check of the Ethernet controller
+          #(2 * BIT) send("e");
+          wait (prompts == 2);
+          $display("\n@@ ethtest: %s; model: %0d resets, %0d register reads, %0d writes, %0d framing errors",
+                   (eth_ok && eth.bad == 0 && eth.resets == 2 && eth.reg_reads != 0) ? "PASS" : "FAIL",
+                   eth.resets, eth.reg_reads, eth.reg_writes, eth.bad);
+          #(2 * BIT) $finish;
         end
         if (go) begin               // +go: start what +hrload put in the HyperRAM, and run to the time limit
           #(2 * BIT) send("g");

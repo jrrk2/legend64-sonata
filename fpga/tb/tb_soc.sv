@@ -23,7 +23,7 @@ module tb;
       .clk, .rst, .ddr_ready(1'b1), .ddr_soft(1'b0),
       .dcsr_req(), .dcsr_we(), .dcsr_addr(), .dcsr_wdata(), .dcsr_ack(1'b0), .dcsr_rdata(32'h0),
       .mem_req, .mem_we, .mem_addr, .mem_wdata, .mem_ack, .mem_rdata,
-      .uart_tx, .uart_rx(1'b1), .led, .dip(8'h00), .btn(5'h0),
+      .uart_tx, .uart_rx(1'b1), .led, .dip(8'h00), .btn(5'h0), .ext_irq(1'b0),
       .mac_clk, .mac_rst(rst), .mac_tx_clk(mac_clk), .mac_tx_rst(rst), .tx_pcs_frames(16'h0), .rx_tdata, .rx_tvalid, .rx_tlast, .rx_tuser(1'b0),
       .tx_tdata, .tx_tvalid, .tx_tlast, .tx_tready, .pcs_status(16'h0c03),
       .fl_addr(), .fl_dq_i(16'hffff), .fl_dq_o(), .fl_dq_t(), .fl_ce_n(), .fl_oe_n(), .fl_we_n(), .fl_adv_n(), .reconfig()

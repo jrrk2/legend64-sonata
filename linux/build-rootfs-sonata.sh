@@ -3,7 +3,7 @@
 # The Sonata's root filesystem: programs and libraries taken as they are from the Debian trixie riscv64 root
 # that the VC707 boots over NFS (DEBROOT, default /srv/nfs/fable64), with the shared libraries they need, to be
 # stored uncompressed in a cramfs in the flash and executed in place. Result: the tree out/rootfs-sonata.
-#   PROGS: the programs wanted (paths in the Debian root); default below.
+#   PROGS: the programs wanted (paths in the Debian root); default below.  NET=1 adds ip and ping.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 deb=${DEBROOT:-/srv/nfs/fable64}
@@ -14,6 +14,8 @@ PROGS=${PROGS:-usr/bin/bash usr/bin/dash usr/bin/ls usr/bin/cat usr/bin/cp usr/b
   usr/bin/umount usr/bin/grep usr/bin/sed usr/bin/head usr/bin/tail usr/bin/wc usr/bin/sort usr/bin/date usr/bin/stty
   usr/bin/setsid usr/bin/less usr/bin/nano usr/bin/hostname usr/bin/env usr/bin/true usr/bin/false usr/bin/test
   usr/bin/md5sum usr/bin/od usr/bin/dd usr/bin/sync usr/bin/kill usr/bin/id usr/bin/pwd usr/bin/touch usr/bin/chmod}
+# NET=1: what configures an address and pings (iproute2's ip, ping), for a kernel built with NET=1
+[ -n "${NET:-}" ] && PROGS="$PROGS usr/bin/ip usr/bin/ping"
 root=$here/out/rootfs-sonata; rm -rf "$root"
 mkdir -p "$root"/{usr/bin,usr/sbin,usr/lib/riscv64-linux-gnu,etc,proc,sys,dev,tmp,run,root,mnt,var}
 ln -s usr/bin "$root/bin"; ln -s usr/sbin "$root/sbin"; ln -s usr/lib "$root/lib"

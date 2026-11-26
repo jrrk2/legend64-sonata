@@ -37,8 +37,8 @@ set_false_path -from [get_clocks mainClk] -to $clk
 set_false_path -from $clk -to [get_clocks mainClk]
 
 # slow or static pins
-set_false_path -to [get_ports {hyperram_nrst usrLed[*] ser0_tx appspi_clk appspi_cs appspi_d0 appspi_d2 appspi_d3}]
-set_false_path -from [get_ports {nrst ser0_rx appspi_d1}]
+set_false_path -to [get_ports {hyperram_nrst usrLed[*] ser0_tx appspi_clk appspi_cs appspi_d0 appspi_d2 appspi_d3 ethmac_sclk ethmac_cs ethmac_copi ethmac_rst}]
+set_false_path -from [get_ports {nrst ser0_rx appspi_d1 ethmac_cipo ethmac_intr}]
 
 # ---- read data and RWDS from the device, for a capture phase that is to hold for EVERY device and
 # temperature the data sheet allows (which is more than one board needs).  The device changes DQ

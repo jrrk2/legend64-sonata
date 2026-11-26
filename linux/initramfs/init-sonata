@@ -14,4 +14,24 @@ echo " legend64 on Sonata  -  $(uname -s -r -m)"
 echo " cpu : $(sed -n 's/^isa[^:]*: //p' /proc/cpuinfo | head -n 1)"
 echo " mem : $(sed -n 's/^MemTotal: *//p' /proc/meminfo) total, $(sed -n 's/^MemFree: *//p' /proc/meminfo) free"
 echo "=============================================================="
+# netip=<address> on the kernel command line (it arrives here as a variable): bring eth0 up with it and show the
+# link, the counters and pings to netping=<address>[,<address>...] -- so that nothing has to be typed.
+if [ -n "$netip" ] && [ -e /sys/class/net/eth0 ]; then
+  n=/sys/class/net/eth0
+  echo "@@net: eth0 $netip"
+  ifconfig eth0 "$netip" netmask "${netmask:-255.255.255.0}" up
+  for i in 1 2 3 4 5 6; do
+    sleep 1
+    echo "@@net $i s: carrier $(cat $n/carrier 2>&1) operstate $(cat $n/operstate) speed $(cat $n/speed 2>&1) duplex $(cat $n/duplex 2>&1)"
+  done
+  ifconfig eth0
+  for h in $(echo "$netping" | tr , ' '); do
+    ping -c 3 -W 2 "$h" && echo "@@net: PING $h OK" || echo "@@net: PING $h FAILED"
+  done
+  echo "@@net: rx packets $(cat $n/statistics/rx_packets) errors $(cat $n/statistics/rx_errors) dropped $(cat $n/statistics/rx_dropped);" \
+       "tx packets $(cat $n/statistics/tx_packets) errors $(cat $n/statistics/tx_errors)"
+  cat /proc/net/arp
+  dmesg | tail -8
+  echo "@@net: $(sed -n 's/^MemFree: *//p' /proc/meminfo) free; done"
+fi
 while :; do setsid cttyhack /bin/sh; echo "shell exited - respawning"; done
