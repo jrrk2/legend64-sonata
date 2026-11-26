@@ -19,3 +19,5 @@ CONFIG_SPI_OPENTITAN=y
 CONFIG_COMMON_CLK=y
 # the KSZ8851 driver names its optional reset GPIO: without GPIOLIB that call fails and so does the probe
 CONFIG_GPIOLIB=y
+# the table that randomises source ports is 4 bytes << this: 256 KiB by default (16), 1 KiB at the minimum
+CONFIG_INET_TABLE_PERTURB_ORDER=8
