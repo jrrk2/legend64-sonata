@@ -876,6 +876,18 @@ int main(void) {
     else if (c == 'F') { putch('\n'); sflash_id(); }
     else if (c == 'W') { putch('\n'); sflash_write_image(0); }
     else if (c == 'K') { putch('\n'); sflash_write_image(SF_KERNEL); }
+    else if (c == 'A') {                 // 'A' and eight hex digits: the loaded image as it is at that flash address
+      uint32_t at = 0; int ok = 1;       // (the root filesystem goes in in pieces: it is larger than the memory)
+      for (int i = 0; i < 8; i++) {
+        uint8_t h = getch();
+        int v = h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 : -1;
+        if (v < 0) ok = 0;
+        at = at << 4 | (v & 15);
+      }
+      putch('\n');
+      if (ok && at >= SF_KERNEL && !(at & 0xffff)) sflash_write_image(at);
+      else puts_("  an address of eight hex digits, a multiple of 64 KiB, not below the kernel\n");
+    }
     else if (c == 'b') { putch('\n'); if (sflash_load_image()) go_image(); }
 #endif
     else continue;

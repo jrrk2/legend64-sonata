@@ -9,7 +9,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 main=${LINUX_MAIN:-/home/jonathan/riscv/linux}
 KVER=6.18.64; JOBS=${JOBS:-8}
 # XIP=1: the execute-in-place kernel (kernel/sonata-xip.fragment added; result out/xipImage-sonata)
-x=${XIP:+-xip}
+x=${XIP:+-xip}; [ "${ROOT:-}" = cramfs ] && x=$x-cramfs
 src=$main/kernel/src/linux-$KVER; build=$here/kernel/build-sonata$x
 if [ -n "$x" ]; then
     # mainline does not run in place in 8 MiB as it is: kernel/patches/sonata-xip.patch, applied to a copy of the
@@ -31,18 +31,23 @@ root=$build/initramfs-root; rm -rf "$root"; cp -a "$main/initramfs/root" "$root"
 install -m 755 "$here/initramfs/init-sonata" "$root/init"; echo sonata > "$root/etc/hostname"
 (cd "$root" && find . | LC_ALL=C sort | cpio --quiet -o -H newc -R 0:0) > "$build/initramfs.cpio"
 sed "s|@INITRAMFS@|$build/initramfs.cpio|" "$here/kernel/sonata.fragment" > "$build/fragment"
-[ -n "$x" ] && cat "$here/kernel/sonata-xip.fragment" >> "$build/fragment"
+[ -n "${XIP:-}" ] && cat "$here/kernel/sonata-xip.fragment" >> "$build/fragment"
+# ROOT=cramfs (with XIP=1): no initramfs; the root is a cramfs in the flash (kernel/sonata-cramfs.fragment)
+if [ "${ROOT:-}" = cramfs ]; then
+    grep -v "INITRAMFS\|BLK_DEV_INITRD\|RD_GZIP" "$build/fragment" > "$build/fragment.n" && mv "$build/fragment.n" "$build/fragment"
+    cat "$here/kernel/sonata-cramfs.fragment" >> "$build/fragment"
+fi
 mk() { make -C "$src" O="$build" ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu- "$@"; }
 mk KCONFIG_ALLCONFIG="$build/fragment" allnoconfig > /dev/null
-img=Image; [ -n "$x" ] && img=xipImage
+img=Image; [ -n "${XIP:-}" ] && img=xipImage
 mk -j"$JOBS" $img
-cp "$build/arch/riscv/boot/$img" "$here/out/$img-sonata"; cp "$build/.config" "$here/out/kernel-sonata$x.config"
+v=${x#-xip}; cp "$build/arch/riscv/boot/$img" "$here/out/$img-sonata$v"; cp "$build/.config" "$here/out/kernel-sonata$x.config"
 # What goes into the flash for the kernel that runs in place: the image, and a second copy of its initialised data
 # where the data is LINKED (the image's start plus the distance from _start to _sdata). Before the MMU is on the
 # kernel reads some variables at their linked distance from the code it is running in the flash (not all are
 # wrapped in XIP_FIXUP: pgtable_l4_enabled is not) -- erased flash there reads as all ones and it stops in setup_vm.
 if [ -n "$x" ]; then
-    python3 - "$build/vmlinux" "$here/out/$img-sonata" "$here/out/$img-sonata.flash" <<'PY'
+    python3 - "$build/vmlinux" "$here/out/$img-sonata$v" "$here/out/$img-sonata$v.flash" <<'PY'
 import sys, subprocess
 nm = dict((l.split()[2], int(l.split()[0], 16)) for l in subprocess.check_output(['riscv64-linux-gnu-nm', sys.argv[1]], text=True).splitlines() if len(l.split()) == 3)
 img = open(sys.argv[2], 'rb').read()
@@ -55,7 +60,7 @@ open(sys.argv[3], 'wb').write(out)
 print("flash image: %d bytes (kernel %d, data copy %d at +0x%x)" % (len(out), len(img), len(data), linked))
 PY
 fi
-echo "kernel: $(strings "$here/out/$img-sonata" | grep -m1 '^Linux version')"
-ls -l "$here/out/$img-sonata"
+echo "kernel: $(strings "$here/out/$img-sonata$v" | grep -m1 '^Linux version')"
+ls -l "$here/out/$img-sonata$v"
 riscv64-linux-gnu-size "$build/vmlinux"
 echo "in memory from 0x80200000: $(riscv64-linux-gnu-nm "$build/vmlinux" | awk '/ _start$/{s=$1} / _end$/{e=$1} END{printf "%d KiB", (strtonum("0x" e)-strtonum("0x" s))/1024}')"

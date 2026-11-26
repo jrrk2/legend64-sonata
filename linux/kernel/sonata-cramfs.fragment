@@ -1,0 +1,11 @@
+# The root filesystem is a cramfs in the flash, mounted straight from the memory-mapped ROM, its files stored
+# uncompressed and page-aligned so that programs and libraries execute in place: only their data is in RAM.
+# Added to sonata.fragment + sonata-xip.fragment; the initramfs lines of sonata.fragment are dropped.
+CONFIG_MTD=y
+CONFIG_MTD_OF_PARTS=y
+CONFIG_MTD_ROM=y
+CONFIG_MTD_PHYSMAP=y
+CONFIG_MTD_PHYSMAP_OF=y
+CONFIG_MISC_FILESYSTEMS=y
+CONFIG_CRAMFS=y
+CONFIG_CRAMFS_MTD=y

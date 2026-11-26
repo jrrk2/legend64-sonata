@@ -1,0 +1,16 @@
+#!/bin/bash
+# SPDX-License-Identifier: Apache-2.0
+# legend64 on the Sonata, root in the flash (cramfs, executed in place): Debian's own bash and tools.
+export PATH=/usr/bin:/usr/sbin HOME=/root TERM=vt100
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs -o size=512k tmpfs /tmp
+mount -t tmpfs -o size=256k tmpfs /run
+hostname "$(cat /etc/hostname)"
+echo
+echo "=============================================================="
+echo " legend64 on Sonata  -  $(uname -s -r -m)"
+echo " root: $(grep ' / ' /proc/mounts | head -n 1)"
+echo " mem : $(sed -n 's/^MemTotal: *//p' /proc/meminfo) total, $(sed -n 's/^MemFree: *//p' /proc/meminfo) free"
+echo "=============================================================="
+while :; do setsid -c /bin/bash -l </dev/console >/dev/console 2>&1; echo "shell exited - respawning"; done

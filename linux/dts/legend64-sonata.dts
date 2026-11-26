@@ -80,6 +80,24 @@
 			riscv,ndev = <31>;
 		};
 
+		/*
+		 * The serial flash, read-only and memory-mapped (through the cache): the kernel executes from it
+		 * (0x6020_0000) and the root filesystem is a cramfs in it, its files mapped in place.
+		 */
+		flash@60000000 {
+			compatible = "mtd-rom";
+			reg = <0x0 0x60000000 0x0 0x02000000>;
+			bank-width = <1>;
+			partitions {
+				compatible = "fixed-partitions";
+				#address-cells = <1>;
+				#size-cells = <1>;
+				boot@0     { label = "boot";   reg = <0x000000 0x200000>; read-only; };
+				kernel@200000 { label = "kernel"; reg = <0x200000 0x440000>; read-only; };
+				rootfs@640000 { label = "rootfs"; reg = <0x640000 0x19c0000>; read-only; };
+			};
+		};
+
 		uart0: serial@10000000 {
 			/* no transmit FIFO: "ns16550a" would make the 8250 driver write 16 bytes per interrupt */
 			compatible = "ns16550";

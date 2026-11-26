@@ -1,9 +1,12 @@
-Mainline 6.18.64 changed for an execute-in-place kernel on a RISC-V machine with 8 MiB (legend64 on the Sonata).
+Mainline 6.18.64 changed for a kernel that executes in place, and programs that do, on a RISC-V machine with
+8 MiB (legend64 on the Sonata).
 1. sparsemem.h: 32 bits of physical address and 8 MiB sections (the section table for 56 bits is 16 MiB;
    page structures are made for whole sections).
 2. runtime-const.h: constants are read, not patched into the text, which is in ROM (the placeholder
    0x0123456789abcdef was used as the dentry hash table: a fault in __d_lookup).
 3. mm/init.c: the map of page structures is made of 4 KiB pages, not one of 2 MiB.
+4. mm/cacheflush.c: an executable page with no page structure (a cramfs file in ROM mapped in place) is not
+   looked up in flush_icache_pte (a fault at its first execution: init was killed).
 
 --- a/arch/riscv/include/asm/sparsemem.h
 +++ b/arch/riscv/include/asm/sparsemem.h
@@ -62,3 +65,22 @@ Mainline 6.18.64 changed for an execute-in-place kernel on a RISC-V machine with
  	return vmemmap_populate_hugepages(start, end, node, altmap);
  }
  #endif
+--- a/arch/riscv/mm/cacheflush.c
++++ b/arch/riscv/mm/cacheflush.c
+@@ -99,7 +99,15 @@
+ #ifdef CONFIG_MMU
+ void flush_icache_pte(struct mm_struct *mm, pte_t pte)
+ {
+-	struct folio *folio = page_folio(pte_page(pte));
++	struct folio *folio;
++
++	/*
++	 * Memory with no page structure -- a file of a cramfs in ROM, mapped in place and executable --
++	 * has no flag to look at, and never changes.
++	 */
++	if (!pfn_valid(pte_pfn(pte)))
++		return;
++	folio = page_folio(pte_page(pte));
+ 
+ 	if (!test_bit(PG_dcache_clean, &folio->flags.f)) {
+ 		flush_icache_mm(mm, false);
