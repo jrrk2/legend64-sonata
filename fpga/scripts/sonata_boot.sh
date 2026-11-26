@@ -16,7 +16,7 @@ ssh $host 'mkdir -p ~/legend64-sonata' && scp -q "$bit" $host:legend64-sonata/$(
 rm -f "$tmp"
 ssh $host "stty -F $tty $baud raw -echo
   ~/synthgui/build-deps/prefix/bin/openFPGALoader -c ft4232 ~/legend64-sonata/$(basename "$bit") 2>&1 | grep -av '^Load SRAM' | tail -2
-  stty -F $tty $baud raw -echo; (timeout $((secs + 200)) cat $tty > ~/legend64-sonata/console.log &) ; sleep 2; printf ' ' > $tty; sleep 4
+  stty -F $tty $baud raw -echo; (timeout $((secs + 200)) cat $tty > ~/legend64-sonata/console.log 2>/dev/null < /dev/null &) ; sleep 1; for i in 1 2 3 4 5 6; do printf ' ' > $tty; sleep 0.5; done; sleep 2
   t0=\$(date +%s); cat ~/legend64-sonata/payload.bin > $tty; echo \"image sent in \$((\$(date +%s) - t0)) s\"; sleep 2
   printf %s "${SONATA_KEYS:-g}" > $tty; sleep $secs
   if [ -n '$typed' ]; then printf '%b' '$typed' > $tty; sleep 8; fi
