@@ -28,7 +28,14 @@ module legend64_soc #(
     parameter bit          MEM_SYNC = 1'b0,            // the memory controller runs on clk (see legend_cache)
     // Main memory is 2^MEM_ADDR_BITS bytes at 0x8000_0000 (30: the VC707's 1 GiB). The decode keeps
     // the whole gigabyte, so a smaller memory repeats through it; mem_addr's upper bits are zero.
-    parameter int          MEM_ADDR_BITS = 30
+    parameter int          MEM_ADDR_BITS = 30,
+    // A read-only memory behind the same cache (ROM_BITS = 0: none): 2^ROM_BITS bytes at ROM_BASE, aligned to
+    // its size. The cache's address space is then twice the larger of the two memories, the ROM in its upper
+    // half: a line of the ROM is asked of the memory port with the top bit of the line number set (bit
+    // max(MEM_ADDR_BITS, ROM_BITS) - 6 of mem_addr). Nothing writes it back: the port answers such a write
+    // without doing it. (The Sonata's serial flash, for a kernel that executes in place.)
+    parameter logic [63:0] ROM_BASE = 64'h0,
+    parameter int          ROM_BITS = 0
 ) (
     input  logic         clk,
     input  logic         rst,          // synchronous
@@ -107,12 +114,24 @@ module legend64_soc #(
   );
 
   // ------------------------------------------------------------------ address decode
-  logic i_boot, i_ddr, d_boot, d_ddr, d_mmio;
+  // i_ddr / d_ddr: through the cache -- main memory or the read-only memory
+  localparam int RB = ROM_BITS == 0 ? 1 : ROM_BITS;                                    // (a legal slice when there is none)
+  localparam int CA = ROM_BITS == 0 ? MEM_ADDR_BITS : (MEM_ADDR_BITS > ROM_BITS ? MEM_ADDR_BITS : ROM_BITS) + 1;
+  logic i_boot, i_ddr, d_boot, d_ddr, d_mmio, i_rom, d_rom;
+  logic [CA-1:0] i_caddr, d_caddr;
+  assign i_rom  = ROM_BITS != 0 && imem_addr[63:RB] == ROM_BASE[63:RB];
+  assign d_rom  = ROM_BITS != 0 && dmem_addr[63:RB] == ROM_BASE[63:RB];
   assign i_boot = imem_addr[63:16] == 48'h1;
-  assign i_ddr  = imem_addr[63:30] == 34'h2;
+  assign i_ddr  = imem_addr[63:30] == 34'h2 || i_rom;
   assign d_boot = dmem_addr[63:16] == 48'h1;
-  assign d_ddr  = dmem_addr[63:30] == 34'h2;
+  assign d_ddr  = dmem_addr[63:30] == 34'h2 || d_rom;
   assign d_mmio = !d_boot && !d_ddr;
+  always_comb begin
+    i_caddr = CA'(imem_addr[MEM_ADDR_BITS-1:0]);
+    d_caddr = CA'(dmem_addr[MEM_ADDR_BITS-1:0]);
+    if (i_rom) begin i_caddr = CA'(imem_addr[RB-1:0]); i_caddr[CA-1] = 1'b1; end
+    if (d_rom) begin d_caddr = CA'(dmem_addr[RB-1:0]); d_caddr[CA-1] = 1'b1; end
+  end
 
   // ------------------------------------------------------------------ boot memory
   // The instruction port takes its address from a register: the fetch address comes late out of
@@ -147,14 +166,14 @@ module legend64_soc #(
   logic [7:0]  e_be;
   logic [31:0] st_rd_n, st_rd_cyc, st_wr_n, st_wr_cyc;
   logic [15:0] st_rd_max, st_wr_max;
-  logic [MEM_ADDR_BITS-7:0] c_mem_addr;
+  logic [CA-7:0] c_mem_addr;
   assign mem_addr = 24'(c_mem_addr);
-  legend_cache #(.LINES_LOG2(CACHE_LINES_LOG2), .ADDR_BITS(MEM_ADDR_BITS), .MEM_SYNC(MEM_SYNC)) u_cache (
+  legend_cache #(.LINES_LOG2(CACHE_LINES_LOG2), .ADDR_BITS(CA), .MEM_SYNC(MEM_SYNC)) u_cache (
       .clk, .rst(!core_rst_n),
-      .i_req(i_req && i_ddr), .i_addr(imem_addr[MEM_ADDR_BITS-1:0]), .i_gnt(c_i_gnt), .i_rvalid(c_i_rvalid), .i_rdata(c_i_rdata),
-      .d_req(dmem_req && d_ddr), .d_we(dmem_we), .d_addr(dmem_addr[MEM_ADDR_BITS-1:0]), .d_wdata(dmem_wdata), .d_be(dmem_be),
+      .i_req(i_req && i_ddr), .i_addr(i_caddr), .i_gnt(c_i_gnt), .i_rvalid(c_i_rvalid), .i_rdata(c_i_rdata),
+      .d_req(dmem_req && d_ddr), .d_we(dmem_we), .d_addr(d_caddr), .d_wdata(dmem_wdata), .d_be(dmem_be),
       .d_gnt(c_d_gnt), .d_rvalid(c_d_rvalid), .d_rdata(c_d_rdata),
-      .e_req, .e_we, .e_addr(e_addr[MEM_ADDR_BITS-1:0]), .e_wdata, .e_be, .e_gnt, .e_rvalid, .e_rdata,
+      .e_req, .e_we, .e_addr(CA'(e_addr[MEM_ADDR_BITS-1:0])), .e_wdata, .e_be, .e_gnt, .e_rvalid, .e_rdata,
       .mem_req, .mem_we, .mem_addr(c_mem_addr), .mem_wdata, .mem_ack, .mem_rdata,
       .stat_rd_count(st_rd_n), .stat_rd_cycles(st_rd_cyc), .stat_wr_count(st_wr_n), .stat_wr_cycles(st_wr_cyc),
       .stat_rd_max(st_rd_max), .stat_wr_max(st_wr_max)

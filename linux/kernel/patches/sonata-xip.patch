@@ -1,0 +1,64 @@
+Mainline 6.18.64 changed for an execute-in-place kernel on a RISC-V machine with 8 MiB (legend64 on the Sonata).
+1. sparsemem.h: 32 bits of physical address and 8 MiB sections (the section table for 56 bits is 16 MiB;
+   page structures are made for whole sections).
+2. runtime-const.h: constants are read, not patched into the text, which is in ROM (the placeholder
+   0x0123456789abcdef was used as the dentry hash table: a fault in __d_lookup).
+3. mm/init.c: the map of page structures is made of 4 KiB pages, not one of 2 MiB.
+
+--- a/arch/riscv/include/asm/sparsemem.h
++++ b/arch/riscv/include/asm/sparsemem.h
+@@ -4,12 +4,22 @@
+ #define _ASM_RISCV_SPARSEMEM_H
+ 
+ #ifdef CONFIG_SPARSEMEM
++#if defined(CONFIG_XIP_KERNEL)
++/*
++ * A machine with a few megabytes: 32 bits of physical address (56 make the table of sections
++ * 16 MiB) and sections of 8 MiB (the page structures are made for whole sections: 2 MiB of
++ * them for a section of 128 MiB).
++ */
++#define MAX_PHYSMEM_BITS	32
++#define SECTION_SIZE_BITS	23
++#else
+ #ifdef CONFIG_64BIT
+ #define MAX_PHYSMEM_BITS	56
+ #else
+ #define MAX_PHYSMEM_BITS	32
+ #endif /* CONFIG_64BIT */
+ #define SECTION_SIZE_BITS	27
++#endif /* CONFIG_XIP_KERNEL */
+ #endif /* CONFIG_SPARSEMEM */
+ 
+ #endif /* _ASM_RISCV_SPARSEMEM_H */
+--- a/arch/riscv/include/asm/runtime-const.h
++++ b/arch/riscv/include/asm/runtime-const.h
+@@ -2,6 +2,11 @@
+ #ifndef _ASM_RISCV_RUNTIME_CONST_H
+ #define _ASM_RISCV_RUNTIME_CONST_H
+ 
++#ifdef CONFIG_XIP_KERNEL
++/* The text is in ROM: no constant can be patched into it. */
++#include <asm-generic/runtime-const.h>
++#else
++
+ #include <asm/asm.h>
+ #include <asm/alternative.h>
+ #include <asm/cacheflush.h>
+@@ -265,4 +270,5 @@
+ 	}
+ }
+ 
++#endif /* CONFIG_XIP_KERNEL */
+ #endif /* _ASM_RISCV_RUNTIME_CONST_H */
+--- a/arch/riscv/mm/init.c
++++ b/arch/riscv/mm/init.c
+@@ -1492,6 +1492,9 @@
+ 	 * memory hotplug, we are not able to update all the page tables with
+ 	 * the new PMDs.
+ 	 */
++	/* An execute-in-place kernel is for little memory: a 2 MiB page of page structures is too much of it. */
++	if (IS_ENABLED(CONFIG_XIP_KERNEL))
++		return vmemmap_populate_basepages(start, end, node, altmap);
+ 	return vmemmap_populate_hugepages(start, end, node, altmap);
+ }
+ #endif

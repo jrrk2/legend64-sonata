@@ -687,7 +687,28 @@ static void tftp_boot(void) {
 
 // Start what is in memory. A device tree loaded with the image, 0x1f0000 into memory (just below where the
 // kernel goes), is passed on.
+// An image may begin with a descriptor -- "L64B", then where its payload goes, where to enter and what to pass
+// in a1, 32 bits each -- as scripts/mkboot.py writes: the payload is moved there first. (For a kernel that
+// executes in place from the flash: only OpenSBI and the device tree are in memory, at its top.)
 static void go_image(void) {
+  const uint8_t *f = (const uint8_t *)DDR_BASE;
+  if (f[0] == 'L' && f[1] == '6' && f[2] == '4' && f[3] == 'B' && img_len > 16) {
+    uint32_t to = f[4] | f[5] << 8 | f[6] << 16 | (uint32_t)f[7] << 24, entry = f[8] | f[9] << 8 | f[10] << 16 | (uint32_t)f[11] << 24,
+             a1 = f[12] | f[13] << 8 | f[14] << 16 | (uint32_t)f[15] << 24, n = img_len - 16;
+    uint8_t *d = (uint8_t *)(uint64_t)to;
+    // Downwards (the payload goes above where it lies), and through a buffer here in the boot memory: source and
+    // destination can fall on the same lines of a small direct-mapped cache, and byte by byte each access then
+    // throws the other's line out (341 KiB took two seconds).
+    uint8_t buf[512];
+    for (uint32_t done = 0; done < n; ) {
+      uint32_t c = n - done < sizeof buf ? n - done : sizeof buf, at = n - done - c;
+      for (uint32_t i = 0; i < c; i++) buf[i] = f[16 + at + i];
+      for (uint32_t i = 0; i < c; i++) d[at + i] = buf[i];
+      done += c;
+    }
+    boot((void (*)(uint64_t, uint64_t))(uint64_t)entry, a1);
+    return;
+  }
   uint64_t dt = DDR_BASE + 0x1f0000;
   boot((void (*)(uint64_t, uint64_t))DDR_BASE, be32((const uint8_t *)dt) == 0xd00dfeed ? dt : 0);
 }
@@ -724,26 +745,35 @@ static void sf_program(uint32_t a, const uint8_t *p, uint32_t n) {     // within
   spi_sel(0); sf_wait();
 }
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
-static void sflash_write_image(void) {
+// The image last loaded over the serial line, into the flash: as the boot image (base 0: header in the first
+// page, the image from SF_DATA; 'W'), or as it is at `base` (the kernel that executes in place, at SF_KERNEL:
+// 0x6020_0000 as the processor sees it; 'K'). The two do not overlap: the boot image must end below SF_KERNEL.
+#define SF_KERNEL  0x200000u
+static void sflash_write_image(uint32_t base) {
   const uint8_t *img = (const uint8_t *)DDR_BASE;
+  uint32_t at = base ? base : SF_DATA;
   if (!img_len) { puts_("  nothing loaded ('L' first)\n"); return; }
+  if (!base && SF_DATA + img_len > SF_KERNEL && img[0] == 'L' && img[1] == '6' && img[2] == '4' && img[3] == 'B') {
+    puts_("  too long to go below the kernel: nothing written\n"); return; }
   if (sflash_id() != 0xef4019) { puts_("  not the flash this was written for: nothing written\n"); return; }
-  uint32_t sum = 0, end = SF_DATA + img_len;
+  uint32_t sum = 0, end = at + img_len;
   for (uint32_t i = 0; i < img_len; i++) sum += img[i];
-  puts_("  erasing "); putdec((end + 0xffff) >> 16); puts_(" blocks of 64 KiB");
-  for (uint32_t a = 0; a < end; a += 0x10000) { sf_wren(); spi_sel(1); sf_addr(0xdc, a); spi_sel(0); sf_wait(); putch('.'); }
-  puts_("\n  writing "); putdec(img_len); puts_(" bytes");
+  puts_("  erasing "); putdec(((end + 0xffff) >> 16) - (base >> 16)); puts_(" blocks of 64 KiB");
+  for (uint32_t a = base & ~0xffffu; a < end; a += 0x10000) { sf_wren(); spi_sel(1); sf_addr(0xdc, a); spi_sel(0); sf_wait(); putch('.'); }
+  puts_("\n  writing "); putdec(img_len); puts_(" bytes at 0x"); puthex(at, 6);
   for (uint32_t o = 0; o < img_len; o += 256) {
-    sf_program(SF_DATA + o, img + o, img_len - o < 256 ? img_len - o : 256);
+    sf_program(at + o, img + o, img_len - o < 256 ? img_len - o : 256);
     if ((o & 0xffff) == 0) putch('.');
   }
-  uint8_t h[12];
-  for (int i = 0; i < 4; i++) { h[i] = SF_MAGIC >> (8 * i); h[4 + i] = img_len >> (8 * i); h[8 + i] = sum >> (8 * i); }
-  sf_program(0, h, 12);                    // the header last: an interrupted write leaves no valid image
+  if (!base) {
+    uint8_t h[12];
+    for (int i = 0; i < 4; i++) { h[i] = SF_MAGIC >> (8 * i); h[4 + i] = img_len >> (8 * i); h[8 + i] = sum >> (8 * i); }
+    sf_program(0, h, 12);                  // the header last: an interrupted write leaves no valid image
+  }
   uint8_t b[256]; uint32_t back = 0;
   for (uint32_t o = 0; o < img_len; o += 256) {
     uint32_t n = img_len - o < 256 ? img_len - o : 256;
-    sf_read(SF_DATA + o, b, n);
+    sf_read(at + o, b, n);
     for (uint32_t i = 0; i < n; i++) back += b[i];
   }
   puts_(back == sum ? "\n  read back: sum OK\n" : "\n  read back: SUM MISMATCH\n");
@@ -762,6 +792,7 @@ static int sflash_load_image(void) {
   for (uint32_t i = 0; i < len; i++) sum += img[i];
   puts_("  "); putdec(len); puts_(" bytes from the flash in "); putdec((MTIME - t0) / (CLOCK_HZ / 1000));
   puts_(sum == want ? " ms, sum OK\n" : " ms, SUM MISMATCH: not started\n");
+  img_len = sum == want ? len : 0;
   return sum == want;
 }
 #endif
@@ -807,7 +838,11 @@ int main(void) {
     if (sflash_header(&len, &sum)) {
       puts_("boot image in the flash: starting in 2 s; any key for the prompt\n");
       uint64_t t0 = MTIME; int key = 0;
+#ifndef QUICK
       while (MTIME - t0 < 2 * (uint64_t)CLOCK_HZ) if (getch_nb() >= 0) { key = 1; break; }
+#else
+      (void)t0;                           // (a build for simulation does not wait)
+#endif
       if (!key && sflash_load_image()) go_image();
     }
   }
@@ -839,7 +874,8 @@ int main(void) {
     else if (c == 'g') go_image();
 #ifdef SONATA
     else if (c == 'F') { putch('\n'); sflash_id(); }
-    else if (c == 'W') { putch('\n'); sflash_write_image(); }
+    else if (c == 'W') { putch('\n'); sflash_write_image(0); }
+    else if (c == 'K') { putch('\n'); sflash_write_image(SF_KERNEL); }
     else if (c == 'b') { putch('\n'); if (sflash_load_image()) go_image(); }
 #endif
     else continue;

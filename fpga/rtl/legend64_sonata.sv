@@ -58,6 +58,8 @@ module legend64_sonata_sys #(
     input  wire        spi_miso
 );
   localparam int MEM_ADDR_BITS = 23;     // 8 MiB
+  localparam int          ROM_BITS = 25;             // the serial flash, 32 MiB, read-only at ROM_BASE
+  localparam logic [63:0] ROM_BASE = 64'h0000_0000_6000_0000;
 
   wire         mem_req, mem_we, mem_ack;
   wire [23:0]  mem_addr;
@@ -67,10 +69,40 @@ module legend64_sonata_sys #(
   wire [31:0]  buf_hits;
   wire [7:0]   dev_rd_cyc, dev_wr_cyc;
 
+  // The cache's line requests go to the HyperRAM, or -- line numbers with the top bit set (the SoC's ROM
+  // region) -- to the serial flash, read a line at a time and never written. A request reaches the HyperRAM
+  // adapter one clock after the cache makes it; each side answers with a toggle of its own and the cache sees
+  // the two together.
+  localparam int RLB = ROM_BITS > MEM_ADDR_BITS ? ROM_BITS - 6 : MEM_ADDR_BITS - 6;   // the bit that says ROM
+  reg          hr_req = 1'b0, rom_ack = 1'b0, req_seen = 1'b0, last_rom = 1'b0;
+  wire         hr_ack;
+  wire [511:0] hr_rdata, rom_data;
+  wire         rom_busy, rom_done, rom_sck, rom_cs_n, rom_mosi;
+  wire         new_req  = mem_req != req_seen;
+  wire         to_rom   = ROM_BITS != 0 && mem_addr[RLB];
+  wire         rom_start = new_req && to_rom && !mem_we && !rom_busy;
+  always @(posedge clk) begin
+    if (rst) begin hr_req <= 1'b0; rom_ack <= 1'b0; req_seen <= mem_req; last_rom <= 1'b0; end
+    else begin
+      if (new_req && !(to_rom && !mem_we && rom_busy)) begin
+        req_seen <= mem_req; last_rom <= to_rom;
+        if (!to_rom) hr_req <= !hr_req;
+        else if (mem_we) rom_ack <= !rom_ack;         // a write to the ROM: answered, not done
+      end
+      if (rom_done) rom_ack <= !rom_ack;
+    end
+  end
+  assign mem_ack   = hr_ack ^ rom_ack;
+  assign mem_rdata = last_rom ? rom_data : hr_rdata;
+  legend_spirom #(.LINE_BITS(ROM_BITS == 0 ? 19 : ROM_BITS - 6)) u_rom (
+      .clk(clk), .rst(rst), .start(rom_start), .line(mem_addr[(ROM_BITS == 0 ? 19 : ROM_BITS - 6) - 1:0]),
+      .busy(rom_busy), .done(rom_done), .data(rom_data),
+      .sck(rom_sck), .cs_n(rom_cs_n), .mosi(rom_mosi), .miso(spi_miso));
+
   hr_line_adapter #(.LINE_BITS(MEM_ADDR_BITS - 6), .LATENCY(HR_LATENCY), .CR0(HR_CR0)) u_adapter (
       .clk(clk), .clk270(clk270), .clk_rd(clk_rd), .rst(rst),
-      .req(mem_req), .we(mem_we), .line(mem_addr[MEM_ADDR_BITS-7:0]), .wdata(mem_wdata),
-      .ack(mem_ack), .rdata(mem_rdata),
+      .req(hr_req), .we(mem_we), .line(mem_addr[MEM_ADDR_BITS-7:0]), .wdata(mem_wdata),
+      .ack(hr_ack), .rdata(hr_rdata),
       .ready(ad_ready), .id0(id0), .id1(id1), .cr0(cr0),
       .stat_rd_count(), .stat_rd_cycles(), .stat_rd_max(),
       .stat_wr_count(), .stat_wr_cycles(), .stat_wr_max(),
@@ -91,7 +123,7 @@ module legend64_sonata_sys #(
   // ... and the serial flash, one byte at a time: +0x40 write a byte to send (the access is answered when its
   // eight bits are done), read the byte that came back; +0x44 bit 0 the chip select (1 = not selected),
   // bits 15:8 the clock divider (sck = clk / (2 * (div + 1))).
-  wire        spi_busy;
+  wire        spi_busy, mon_sck, mon_mosi;
   wire [7:0]  spi_rx;
   reg         spi_cs_q = 1'b1, spi_once;
   reg  [7:0]  spi_div = 8'd1;
@@ -99,8 +131,11 @@ module legend64_sonata_sys #(
   wire        spi_start = spi_data && dcsr_we && !spi_busy && !spi_once;
   wire        dcsr_ack  = dcsr_req && !(spi_data && dcsr_we && (spi_busy || !spi_once));
   legend_spi u_spi (.clk(clk), .rst(rst), .start(spi_start), .tx(dcsr_wdata[7:0]), .div(spi_div),
-                    .busy(spi_busy), .rx(spi_rx), .sck(spi_sck), .mosi(spi_mosi), .miso(spi_miso));
-  assign spi_cs_n = spi_cs_q;
+                    .busy(spi_busy), .rx(spi_rx), .sck(mon_sck), .mosi(mon_mosi), .miso(spi_miso));
+  // the pins are the line reader's while it reads a line, the monitor's otherwise
+  assign spi_sck  = rom_busy ? rom_sck  : mon_sck;
+  assign spi_mosi = rom_busy ? rom_mosi : mon_mosi;
+  assign spi_cs_n = rom_busy ? rom_cs_n : spi_cs_q;
   always @(posedge clk) begin
     if (!dcsr_req) spi_once <= 1'b0; else if (spi_start) spi_once <= 1'b1;
     if (rst) begin spi_cs_q <= 1'b1; spi_div <= 8'd1; spi_once <= 1'b0; end
@@ -129,7 +164,8 @@ module legend64_sonata_sys #(
   wire       tx_tvalid_nc, tx_tlast_nc, reconfig_nc;
   legend64_soc #(.CLK_HZ(CLK_HZ), .BAUD(BAUD), .BUILD_ID(BUILD_ID), .BOOT_HEX(BOOT_HEX),
                 .CACHE_LINES_LOG2(CACHE_LINES_LOG2), .TLB_ENTRIES(TLB_ENTRIES),
-                .UART_WAIT_MEASURED(1'b1), .MEM_SYNC(1'b1), .MEM_ADDR_BITS(MEM_ADDR_BITS)) u_soc (
+                .UART_WAIT_MEASURED(1'b1), .MEM_SYNC(1'b1), .MEM_ADDR_BITS(MEM_ADDR_BITS),
+                .ROM_BASE(ROM_BASE), .ROM_BITS(ROM_BITS)) u_soc (
       .clk(clk), .rst(rst), .ddr_ready(ad_ready), .ddr_soft(1'b0),
       .clk_meas_hz(clk_meas_hz),
       .mem_req(mem_req), .mem_we(mem_we), .mem_addr(mem_addr), .mem_wdata(mem_wdata),

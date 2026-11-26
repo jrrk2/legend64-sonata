@@ -1,0 +1,9 @@
+# Execute in place: the kernel's text and read-only data stay in the serial flash, which the SoC maps
+# read-only at 0x6000_0000 (below RAM, as the kernel requires) (through the cache); only its data is copied to RAM. Added to sonata.fragment.
+CONFIG_NONPORTABLE=y
+CONFIG_SPARSEMEM_MANUAL=y
+CONFIG_SPARSEMEM=y
+CONFIG_XIP_KERNEL=y
+CONFIG_XIP_PHYS_ADDR=0x60200000
+CONFIG_PHYS_RAM_BASE_FIXED=y
+CONFIG_PHYS_RAM_BASE=0x80000000

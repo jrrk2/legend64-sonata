@@ -110,6 +110,8 @@ module tb;
     #(pcs * 1.0e6);
     $display("\n@@ %0.0f ms: pc %h priv %0d mcause %h mepc %h mtval %h", $realtime / 1.0e6, dut.u_soc.u_core.ir_pc,
              dut.u_soc.u_core.priv, dut.u_soc.u_core.mcause, dut.u_soc.u_core.mepc, dut.u_soc.u_core.mtval);
+    $display("@@    scause %h sepc %h stval %h stvec %h satp %b %h", dut.u_soc.u_core.scause, dut.u_soc.u_core.sepc,
+             dut.u_soc.u_core.stval, dut.u_soc.u_core.stvec, dut.u_soc.u_core.satp_sv39, dut.u_soc.u_core.satp_ppn);
   end
   string hrfile;
   initial begin
