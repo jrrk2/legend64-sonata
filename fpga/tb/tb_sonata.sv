@@ -29,8 +29,8 @@ module tb;
   always @(clk) clk_rd <= #(RD / 360.0 * T) clk;
   always #20 ref_clk = ~ref_clk;         // the board's 25 MHz oscillator
 
+  wire l_rst, l_dc, l_copi, l_clk, l_cs, l_bl;        // the LCD
   wire uart_tx, hr_ready, hr_fault;
-  wire l_rst, l_dc, l_copi, l_clk, l_cs, l_bl;
   wire e_sck, e_cs_n, e_mosi, e_miso, e_rst_n, e_int_n;
   wire f_sck, f_cs_n, f_mosi, f_miso;
   reg  uart_rx = 1;
@@ -45,13 +45,46 @@ module tb;
                         .HR_LATENCY(HR_LATENCY), .HR_CR0(HR_CR0), .LCD_MS_CYCLES(LCD_MS_CYCLES)) dut (
       .clk, .clk270, .clk_rd, .rst, .ref_clk, .ref_rst,
       .uart_tx, .uart_rx, .led, .hr_ready, .hr_fault,
+      .lcd_rst(l_rst), .lcd_dc(l_dc), .lcd_copi(l_copi), .lcd_clk(l_clk), .lcd_cs(l_cs), .lcd_backlight(l_bl),
       .hr_rst_n(h_rst_n), .hr_cs_n(h_cs_n), .hr_ck_p(h_ck_p), .hr_ck_n(h_ck_n),
       .hr_dq_o(h_dq_o), .hr_dq_t(h_dq_t), .hr_dq_i(i_dq),
       .hr_rwds_o(h_rwds_o), .hr_rwds_t(h_rwds_t), .hr_rwds_i(i_rwds),
       .spi_sck(f_sck), .spi_cs_n(f_cs_n), .spi_mosi(f_mosi), .spi_miso(f_miso),
-      .eth_sck(e_sck), .eth_cs_n(e_cs_n), .eth_mosi(e_mosi), .eth_miso(e_miso), .eth_rst_n(e_rst_n), .eth_int_n(e_int_n),
-      .lcd_rst(l_rst), .lcd_dc(l_dc), .lcd_copi(l_copi), .lcd_clk(l_clk), .lcd_cs(l_cs), .lcd_backlight(l_bl)
+      .eth_sck(e_sck), .eth_cs_n(e_cs_n), .eth_mosi(e_mosi), .eth_miso(e_miso), .eth_rst_n(e_rst_n), .eth_int_n(e_int_n)
   );
+
+  // the Ethernet controller's SPI side; with +ethtest the monitor's 'e' is sent after the prompt and its answer awaited
+  ksz8851_model eth (.rst_n(e_rst_n), .cs_n(e_cs_n), .sck(e_sck), .mosi(e_mosi), .miso(e_miso), .int_n(e_int_n));
+  // the serial flash; +flload=<hex of bytes> gives it contents (scripts/flimage.py: header and boot image)
+  spiflash_model flash (.cs_n(f_cs_n), .sck(f_sck), .mosi(f_mosi), .miso(f_miso));
+  string flfile;
+  initial if ($value$plusargs("flload=%s", flfile)) begin #1; $readmemh(flfile, flash.mem); end
+
+  // ---------------------------------------------------------------- the HyperRAM and the board
+  // (as sonata_hyperram_ddr/sim/tb_cache.sv: TCO from the FPGA's clock to the pad, TIN back)
+  reg d_cs_n = 1, d_ck = 0, d_hdrv = 0, d_hrdrv = 0, d_hrwds = 0;
+  reg [7:0] d_hdq = 0;
+  always @(h_cs_n) d_cs_n <= #(TCO) h_cs_n;
+  always @(h_ck_p) d_ck <= #(TCO) h_ck_p;
+  always @(h_dq_o) d_hdq <= #(TCO) h_dq_o;
+  always @(h_dq_t) d_hdrv <= #(TCO) ~h_dq_t;
+  always @(h_rwds_t) d_hrdrv <= #(TCO) ~h_rwds_t;
+  always @(h_rwds_o) d_hrwds <= #(TCO) h_rwds_o;
+  wire [7:0] m_dq_o;
+  wire m_dq_oe, m_rwds_o, m_rwds_oe;
+  wire [7:0] d_dq = d_hdrv ? d_hdq : m_dq_oe ? m_dq_o : 8'hA5;
+  wire d_rwds = d_hrdrv ? d_hrwds : m_rwds_oe ? m_rwds_o : 1'b1;
+  always @(d_dq) i_dq <= #(TIN) d_dq;
+  always @(d_rwds) i_rwds <= #(TIN) d_rwds;
+  wire [31:0] violations, n_x2, n_trans;
+  w956_model #(.AW(22)) ram (
+      .rstn(h_rst_n), .ck(d_ck), .csn(d_cs_n),
+      .dq_i(d_dq), .host_dq_drv(d_hdrv), .dq_o(m_dq_o), .dq_oe(m_dq_oe),
+      .rwds_i(d_rwds), .host_rwds_drv(d_hrdrv), .rwds_o(m_rwds_o), .rwds_oe(m_rwds_oe),
+      .violations(violations), .n_x2(n_x2), .n_trans(n_trans)
+  );
+
+  // ---------------------------------------------------------------- the LCD
   // The LCD. +lcdtest: what reaches the panel is compared with
   //   +lcdref=<file>  the initialisation the earlier designs send (their lcd_init_rom.hex: every byte and its DC, the
   //                   reset pulse and every delay, a millisecond being LCD_MS_CYCLES clocks here), and
@@ -89,37 +122,6 @@ module tb;
     end
     return e;
   endfunction
-
-  // the Ethernet controller's SPI side; with +ethtest the monitor's 'e' is sent after the prompt and its answer awaited
-  ksz8851_model eth (.rst_n(e_rst_n), .cs_n(e_cs_n), .sck(e_sck), .mosi(e_mosi), .miso(e_miso), .int_n(e_int_n));
-  // the serial flash; +flload=<hex of bytes> gives it contents (scripts/flimage.py: header and boot image)
-  spiflash_model flash (.cs_n(f_cs_n), .sck(f_sck), .mosi(f_mosi), .miso(f_miso));
-  string flfile;
-  initial if ($value$plusargs("flload=%s", flfile)) begin #1; $readmemh(flfile, flash.mem); end
-
-  // ---------------------------------------------------------------- the HyperRAM and the board
-  // (as sonata_hyperram_ddr/sim/tb_cache.sv: TCO from the FPGA's clock to the pad, TIN back)
-  reg d_cs_n = 1, d_ck = 0, d_hdrv = 0, d_hrdrv = 0, d_hrwds = 0;
-  reg [7:0] d_hdq = 0;
-  always @(h_cs_n) d_cs_n <= #(TCO) h_cs_n;
-  always @(h_ck_p) d_ck <= #(TCO) h_ck_p;
-  always @(h_dq_o) d_hdq <= #(TCO) h_dq_o;
-  always @(h_dq_t) d_hdrv <= #(TCO) ~h_dq_t;
-  always @(h_rwds_t) d_hrdrv <= #(TCO) ~h_rwds_t;
-  always @(h_rwds_o) d_hrwds <= #(TCO) h_rwds_o;
-  wire [7:0] m_dq_o;
-  wire m_dq_oe, m_rwds_o, m_rwds_oe;
-  wire [7:0] d_dq = d_hdrv ? d_hdq : m_dq_oe ? m_dq_o : 8'hA5;
-  wire d_rwds = d_hrdrv ? d_hrwds : m_rwds_oe ? m_rwds_o : 1'b1;
-  always @(d_dq) i_dq <= #(TIN) d_dq;
-  always @(d_rwds) i_rwds <= #(TIN) d_rwds;
-  wire [31:0] violations, n_x2, n_trans;
-  w956_model #(.AW(22)) ram (
-      .rstn(h_rst_n), .ck(d_ck), .csn(d_cs_n),
-      .dq_i(d_dq), .host_dq_drv(d_hdrv), .dq_o(m_dq_o), .dq_oe(m_dq_oe),
-      .rwds_i(d_rwds), .host_rwds_drv(d_hrdrv), .rwds_o(m_rwds_o), .rwds_oe(m_rwds_oe),
-      .violations(violations), .n_x2(n_x2), .n_trans(n_trans)
-  );
 
   // ---------------------------------------------------------------- console, from the pin
   string line = "";
