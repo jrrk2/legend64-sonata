@@ -927,6 +927,7 @@ int main(void) {
 #ifdef SONATA
     else if (c == 'F') { putch('\n'); sflash_id(); }
     else if (c == 'e') { putch('\n'); eth_check(); }
+#ifndef SONATA_NO_FLASH_WRITE           /* a monitor for trying things on a board whose flash must stay as it is */
     else if (c == 'W') { putch('\n'); sflash_write_image(0); }
     else if (c == 'K') { putch('\n'); sflash_write_image(SF_KERNEL); }
     else if (c == 'A') {                 // 'A' and eight hex digits: the loaded image as it is at that flash address
@@ -941,6 +942,7 @@ int main(void) {
       if (ok && at >= SF_KERNEL && !(at & 0xffff)) sflash_write_image(at);
       else puts_("  an address of eight hex digits, a multiple of 64 KiB, not below the kernel\n");
     }
+#endif
     else if (c == 'b') { putch('\n'); if (sflash_load_image()) go_image(); }
 #endif
     else continue;
