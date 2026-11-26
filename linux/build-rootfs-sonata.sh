@@ -37,6 +37,7 @@ rm -f /tmp/.need.$$
 # the benchmarks the VC707 runs, if they are there
 for b in coremark dhrystone whetstone; do [ -e "$deb/home/jonathan/bench/$b" ] && { cp "$deb/home/jonathan/bench/$b" "$root/usr/bin/$b"; for l in $(riscv64-linux-gnu-readelf -d "$root/usr/bin/$b" 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'); do need "usr/lib/riscv64-linux-gnu/$l"; done; }; done
 install -m 755 "$here/initramfs/init-sonata-cramfs" "$root/init"
+sed "1s|.*|#!/bin/bash|" "$here/initramfs/fbtest" > "$root/usr/bin/fbtest"; chmod 755 "$root/usr/bin/fbtest"   # (this root has no /bin/sh)
 echo sonata > "$root/etc/hostname"
 printf 'root::0:0:root:/root:/bin/bash\n' > "$root/etc/passwd"; printf 'root:x:0:\n' > "$root/etc/group"
 printf 'export PATH=/usr/bin:/usr/sbin\nexport HOME=/root TERM=vt100 PS1="sonata:\\w# "\n' > "$root/etc/profile"

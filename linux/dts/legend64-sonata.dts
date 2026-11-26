@@ -9,7 +9,11 @@
 #define TIMEBASE_HZ 50000000
 #endif
 #ifndef BOOTARGS
+#ifdef SONATA_FBCON	/* kernel messages on the LCD too; the last console named is /dev/console: the serial line */
+#define BOOTARGS "console=tty0 console=ttyS0,115200 earlycon rdinit=/init"
+#else
 #define BOOTARGS "console=ttyS0,115200 earlycon rdinit=/init"
+#endif
 #endif
 
 /dts-v1/;
@@ -131,6 +135,22 @@
 				interrupts = <3>;
 				interrupt-parent = <&plic>;
 			};
+		};
+
+#endif
+#ifdef SONATA_FB
+		/*
+		 * The LCD (ST7735, 160x128): the hardware initialises the panel and sends it this memory about 36 times
+		 * a second. Two bytes a pixel, low byte first, red in bits 15:11. Mainline's simple-framebuffer driver.
+		 * A kernel given this node must only be started on a bitstream that has the frame buffer.
+		 */
+		framebuffer@40004000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0x40004000 0x0 0xa000>;
+			width = <160>;
+			height = <128>;
+			stride = <320>;
+			format = "r5g6b5";
 		};
 
 #endif

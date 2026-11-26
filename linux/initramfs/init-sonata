@@ -14,6 +14,12 @@ echo " legend64 on Sonata  -  $(uname -s -r -m)"
 echo " cpu : $(sed -n 's/^isa[^:]*: //p' /proc/cpuinfo | head -n 1)"
 echo " mem : $(sed -n 's/^MemTotal: *//p' /proc/meminfo) total, $(sed -n 's/^MemFree: *//p' /proc/meminfo) free"
 echo "=============================================================="
+# The LCD, if this kernel has it (FB=1): with the text console on it (FBCON=1) the kernel's messages are there
+# already and a line is added; without, colour bands are drawn through /dev/fb0 (fbtest).
+if [ -c /dev/fb0 ]; then
+  if [ -c /dev/tty0 ]; then echo "legend64 on Sonata: Linux $(uname -r)" > /dev/tty0; echo " lcd : /dev/fb0 $(cat /sys/class/graphics/fb0/virtual_size), text console on /dev/tty0"
+  else fbtest && echo " lcd : /dev/fb0 $(cat /sys/class/graphics/fb0/virtual_size) $(cat /sys/class/graphics/fb0/bits_per_pixel) bpp: eight colour bands drawn (fbtest)"; fi
+fi
 # netip=<address> on the kernel command line (it arrives here as a variable): bring eth0 up with it and show the
 # link, the counters and pings to netping=<address>[,<address>...] -- so that nothing has to be typed.
 if [ -n "$netip" ] && [ -e /sys/class/net/eth0 ]; then

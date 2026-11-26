@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# fbtest [device]: eight horizontal bands of sixteen rows on the Sonata's LCD, written through /dev/fb0 --
+# from the top: white, yellow, cyan, green, magenta, red, blue, black. (The monitor's picture has its bars
+# upright, so bands across the panel are Linux's doing.) 160 x 128 pixels, two bytes each, low byte first,
+# RGB565. Works in bash, dash and busybox sh: the pixels are octal escapes for printf.
+fb=${1:-/dev/fb0}
+[ -c "$fb" ] || { echo "fbtest: $fb is not there (a kernel built with FB=1, a device tree with -DSONATA_FB)"; exit 1; }
+for c in '\377\377' '\340\377' '\377\007' '\340\007' '\037\370' '\000\370' '\037\000' '\000\000'; do
+  row=; i=0
+  while [ $i -lt 160 ]; do row="$row$c"; i=$((i + 1)); done
+  i=0
+  while [ $i -lt 16 ]; do printf "$row"; i=$((i + 1)); done
+done > "$fb"

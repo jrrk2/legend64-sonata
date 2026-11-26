@@ -1,0 +1,11 @@
+# FBCON=1 (with FB=1): a text console on the LCD -- the virtual terminal and the frame buffer console with the
+# 6x8 font: 26 columns by 16 rows. Kernel messages go there with console=tty0 on the command line (the device
+# tree's default with -DSONATA_FBCON keeps the serial console as /dev/console). It costs memory: the kernel that
+# runs in place grows by 120 KiB in the flash and 29 KiB of data and bss in RAM (FB=1 alone: 29 KiB and 2.4 KiB),
+# and in QEMU with 8 MiB the RAM kernel has some 340 kB less free at the first prompt than without (FB=1 alone:
+# no difference that can be measured) -- the virtual terminal layer and its 63 tty devices more than the console.
+CONFIG_VT=y
+CONFIG_VT_CONSOLE=y
+CONFIG_FRAMEBUFFER_CONSOLE=y
+CONFIG_FONTS=y
+CONFIG_FONT_6x8=y

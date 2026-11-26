@@ -1,0 +1,6 @@
+# FB=1: the Sonata's LCD as /dev/fb0. The hardware (fpga/rtl/legend_lcdfb.sv) initialises the panel and shows a
+# frame buffer that is plain memory at 0x4000_4000 (160 x 128, RGB565), so mainline's simple-framebuffer driver
+# is all there is to it (device tree: -DSONATA_FB). Added to sonata.fragment.
+CONFIG_FB=y
+CONFIG_FB_DEVICE=y
+CONFIG_FB_SIMPLE=y
