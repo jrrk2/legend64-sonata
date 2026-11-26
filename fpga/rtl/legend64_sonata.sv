@@ -2,7 +2,8 @@
 // legend64_sonata: legend64 on the lowRISC Sonata board (XC7A50T-1 CSG324): the SoC with its
 // boot monitor, a small cache, and the board's 8 MiB HyperRAM (W956D8MBYA) as main memory behind
 // the double-data-rate line adapter (hyperram/hr_line_adapter.v, hr_ddr.v).  UART on the FTDI's
-// serial channel.  No Ethernet, no flash, no reconfiguration.
+// serial channel, the serial flash, and the board's KSZ8851SNL Ethernet controller behind the SPI host of
+// the earlier Sonata Linux design (the chip is its own MAC and PHY: nothing of legend_eth is used).
 //
 //   25 MHz oscillator -> MMCM -> clk     the core, the cache, the adapter (25 MHz x MULT / DIV)
 //                             -> clk270  the adapter's CK output register
@@ -55,7 +56,14 @@ module legend64_sonata_sys #(
     output wire        spi_sck,
     output wire        spi_cs_n,
     output wire        spi_mosi,
-    input  wire        spi_miso
+    input  wire        spi_miso,
+    // the Ethernet controller (KSZ8851SNL): SPI mode 0, its reset and its interrupt line (both active low)
+    output wire        eth_sck,
+    output wire        eth_cs_n,
+    output wire        eth_mosi,
+    input  wire        eth_miso,
+    output wire        eth_rst_n,
+    input  wire        eth_int_n
 );
   localparam int MEM_ADDR_BITS = 23;     // 8 MiB
   localparam int          ROM_BITS = 25;             // the serial flash, 32 MiB, read-only at ROM_BASE
@@ -127,11 +135,40 @@ module legend64_sonata_sys #(
   wire [7:0]  spi_rx;
   reg         spi_cs_q = 1'b1, spi_once;
   reg  [7:0]  spi_div = 8'd1;
-  wire        spi_data  = dcsr_req && dcsr_addr[4:0] == 5'd16;
+  wire        spi_data  = dcsr_req && dcsr_addr[13:11] != 3'b001 && dcsr_addr[4:0] == 5'd16;
   wire        spi_start = spi_data && dcsr_we && !spi_busy && !spi_once;
-  wire        dcsr_ack  = dcsr_req && !(spi_data && dcsr_we && (spi_busy || !spi_once));
-  legend_spi u_spi (.clk(clk), .rst(rst), .start(spi_start), .tx(dcsr_wdata[7:0]), .div(spi_div),
-                    .busy(spi_busy), .rx(spi_rx), .sck(mon_sck), .mosi(mon_mosi), .miso(spi_miso));
+  // The Ethernet controller's SPI host is the one of the earlier Sonata Linux design, as it is: spi_wb (with
+  // spi_core and spi_buf_ram, fpga/rtl/sonata_spi/, unchanged) and the register map Linux's spi-opentitan driver
+  // expects, an 8 KiB window at 0x4000_2000 (registers, +0x1000 the transmit buffer, +0x1800 the receive buffer).
+  // Its Wishbone port is driven from this register port: one strobe per access, the answer held until the SoC
+  // has taken it. As in that design the chip's reset pin is a register of its own (+0x4c bit 0: 1 = the chip is
+  // held in reset; 0 after reset), pulsed by the monitor. Bit 1 there (read only) is the chip's interrupt line,
+  // which also goes to the PLIC (source 3) -- the earlier design did not connect it, and its driver polls.
+  wire        eth_sel  = dcsr_addr[13:11] == 3'b001;
+  wire        eth_wb_ack, eth_irq_nc;
+  wire [31:0] eth_wb_rdata;
+  reg         eth_done = 1'b0, eth_rst_q = 1'b0;
+  reg  [31:0] eth_rdata_q;
+  (* ASYNC_REG = "TRUE" *) reg [1:0] eth_int_s = 2'b11;
+  wire        eth_irq  = !eth_int_s[1];
+  wire        eth_stb  = dcsr_req && eth_sel && !eth_done;
+  spi_wb #(.CSWidth(1), .BufDepth(2048)) u_ethspi (
+      .clk_i(clk), .rst_i(rst),
+      .wb_adr_i({dcsr_addr[10:0], 2'b00}), .wb_dat_i(dcsr_wdata), .wb_dat_o(eth_wb_rdata), .wb_sel_i(4'hf),
+      .wb_we_i(dcsr_we), .wb_cyc_i(eth_stb), .wb_stb_i(eth_stb), .wb_ack_o(eth_wb_ack),
+      .irq_o(eth_irq_nc),
+      .spi_clk_o(eth_sck), .spi_copi_o(eth_mosi), .spi_cipo_i(eth_miso), .spi_cs_o(eth_cs_n));
+  assign eth_rst_n = !eth_rst_q;
+  always @(posedge clk) begin
+    eth_int_s <= {eth_int_s[0], eth_int_n};
+    if (eth_wb_ack) eth_rdata_q <= eth_wb_rdata;
+    if (rst) begin eth_done <= 1'b0; eth_rst_q <= 1'b0; end
+    else begin
+      if (!dcsr_req) eth_done <= 1'b0; else if (eth_wb_ack) eth_done <= 1'b1;
+      if (dcsr_req && dcsr_we && !eth_sel && dcsr_addr[4:0] == 5'd19) eth_rst_q <= dcsr_wdata[0];
+    end
+  end
+  wire        dcsr_ack  = eth_sel ? eth_done : dcsr_req && !(spi_data && dcsr_we && (spi_busy || !spi_once));
   // the pins are the line reader's while it reads a line, the monitor's otherwise
   assign spi_sck  = rom_busy ? rom_sck  : mon_sck;
   assign spi_mosi = rom_busy ? rom_mosi : mon_mosi;
@@ -139,12 +176,13 @@ module legend64_sonata_sys #(
   always @(posedge clk) begin
     if (!dcsr_req) spi_once <= 1'b0; else if (spi_start) spi_once <= 1'b1;
     if (rst) begin spi_cs_q <= 1'b1; spi_div <= 8'd1; spi_once <= 1'b0; end
-    else if (dcsr_req && dcsr_we && dcsr_addr[4:0] == 5'd17) begin spi_cs_q <= dcsr_wdata[0]; spi_div <= dcsr_wdata[15:8]; end
+    else if (dcsr_req && dcsr_we && dcsr_addr[13:11] != 3'b001 && dcsr_addr[4:0] == 5'd17) begin spi_cs_q <= dcsr_wdata[0]; spi_div <= dcsr_wdata[15:8]; end
   end
   always @(posedge clk) begin
     case (dcsr_addr[4:0])
       5'd16:   dcsr_rdata <= {spi_busy, 23'h0, spi_rx};
       5'd17:   dcsr_rdata <= {16'h0, spi_div, 7'h0, spi_cs_q};
+      5'd19:   dcsr_rdata <= {30'h0, eth_irq, eth_rst_q};
       5'd0:    dcsr_rdata <= {16'h0, id0};
       5'd1:    dcsr_rdata <= {16'h0, id1};
       5'd2:    dcsr_rdata <= {16'h0, cr0};
@@ -154,6 +192,7 @@ module legend64_sonata_sys #(
       5'd6:    dcsr_rdata <= {16'h0, dev_wr_cyc, dev_rd_cyc};
       default: dcsr_rdata <= 32'h0;
     endcase
+    if (eth_sel) dcsr_rdata <= eth_rdata_q;
   end
 
   wire [31:0] clk_meas_hz;
@@ -173,7 +212,8 @@ module legend64_sonata_sys #(
       .dcsr_req(dcsr_req), .dcsr_we(dcsr_we), .dcsr_addr(dcsr_addr), .dcsr_wdata(dcsr_wdata),
       .dcsr_ack(dcsr_ack), .dcsr_rdata(dcsr_rdata),
       .uart_tx(uart_tx), .uart_rx(uart_rx), .led(led), .dip(8'h00), .btn(5'h00),
-      // no Ethernet: the MAC's clocks are this clock, its streams idle
+      .ext_irq(eth_irq),
+      // the VC707's MAC is not used: its clocks are this clock, its streams idle
       .mac_clk(clk), .mac_rst(rst), .mac_tx_clk(clk), .mac_tx_rst(rst), .tx_pcs_frames(16'h0),
       .rx_tdata(8'h00), .rx_tvalid(1'b0), .rx_tlast(1'b0), .rx_tuser(1'b0),
       .tx_tdata(tx_tdata_nc), .tx_tvalid(tx_tvalid_nc), .tx_tlast(tx_tlast_nc), .tx_tready(1'b1),
@@ -210,6 +250,13 @@ module legend64_sonata #(
     input  wire        appspi_d1,
     output wire        appspi_d2,
     output wire        appspi_d3,
+    // the Ethernet controller (KSZ8851SNL), 1.8 V
+    output wire        ethmac_sclk,
+    output wire        ethmac_cs,
+    output wire        ethmac_copi,
+    input  wire        ethmac_cipo,
+    output wire        ethmac_rst,
+    input  wire        ethmac_intr,
     inout  wire [7:0]  hyperram_dq,
     inout  wire        hyperram_rwds,
     output wire        hyperram_ckp,
@@ -285,7 +332,9 @@ module legend64_sonata #(
       .hr_rst_n(hr_rst_n), .hr_cs_n(hr_cs_n), .hr_ck_p(hr_ck_p), .hr_ck_n(hr_ck_n),
       .hr_dq_o(hr_dq_o), .hr_dq_t(hr_dq_t), .hr_dq_i(hr_dq_i),
       .hr_rwds_o(hr_rwds_o), .hr_rwds_t(hr_rwds_t), .hr_rwds_i(hr_rwds_i),
-      .spi_sck(appspi_clk), .spi_cs_n(appspi_cs), .spi_mosi(appspi_d0), .spi_miso(appspi_d1)
+      .spi_sck(appspi_clk), .spi_cs_n(appspi_cs), .spi_mosi(appspi_d0), .spi_miso(appspi_d1),
+      .eth_sck(ethmac_sclk), .eth_cs_n(ethmac_cs), .eth_mosi(ethmac_copi), .eth_miso(ethmac_cipo),
+      .eth_rst_n(ethmac_rst), .eth_int_n(ethmac_intr)
   );
   assign appspi_d2 = 1'b1;
   assign appspi_d3 = 1'b1;

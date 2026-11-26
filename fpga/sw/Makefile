@@ -52,7 +52,7 @@ $(OUT)/boot_sonata.hex: crt0.S monitor.c ../../sw/common/libmin.c link.ld
 	@$(P)size $(OUT)/boot_sonata.elf
 $(OUT)/boot_sonata_sim.hex: crt0.S monitor.c ../../sw/common/libmin.c link.ld
 	@mkdir -p $(OUT)
-	$(P)gcc $(CFLAGS) -DSONATA '-DMEMTEST_DENSE=$(SONATA_SIM_DENSE)' -T link.ld -Wl,--no-warn-rwx-segments -Wl,--gc-sections -o $(OUT)/boot_sonata_sim.elf crt0.S monitor.c ../../sw/common/libmin.c
+	$(P)gcc $(CFLAGS) -DSONATA '-DMEMTEST_DENSE=$(SONATA_SIM_DENSE)' -DETH_RESET_MS=1 -T link.ld -Wl,--no-warn-rwx-segments -Wl,--gc-sections -o $(OUT)/boot_sonata_sim.elf crt0.S monitor.c ../../sw/common/libmin.c
 	$(P)objcopy -O binary $(OUT)/boot_sonata_sim.elf $(OUT)/boot_sonata_sim.bin
 	python3 ../../sw/common/bin2hex.py $(OUT)/boot_sonata_sim.bin $@ 8
 sonata: $(OUT)/boot_sonata.hex $(OUT)/boot_sonata_sim.hex

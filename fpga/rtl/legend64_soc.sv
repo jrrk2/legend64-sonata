@@ -6,7 +6,7 @@
 // kernel configuration serve both:
 //   0x0001_0000  64 KiB boot memory (block RAM, holds the monitor; reset entry)
 //   0x0200_0000  CLINT: msip +0x0, mtimecmp +0x4000, mtime +0xbff8 (counts clock cycles)
-//   0x0c00_0000  PLIC (source 10: UART, source 2: Ethernet)
+//   0x0c00_0000  PLIC (source 10: UART, source 2: Ethernet, source 3: ext_irq)
 //   0x1000_0000  16550-compatible UART, byte registers
 //   0x2000_0000  board: LEDs +0, switches/buttons +4, status +8, clock Hz +0xc, build id +0x10,
 //                reconfigure +0x18 (writing 0x4950_5247 reloads the FPGA from its flash)
@@ -64,6 +64,7 @@ module legend64_soc #(
     output logic [7:0]   led,
     input  logic [7:0]   dip,
     input  logic [4:0]   btn,
+    input  logic         ext_irq,      // a board's own interrupt source (PLIC source 3), level, synchronous to clk
 
     // Ethernet MAC byte streams, on the MAC's clock
     input  logic         mac_clk,      // the MAC's receive side
@@ -251,6 +252,7 @@ module legend64_soc #(
     plic_src = '0;
     plic_src[10] = uart_irq;
     plic_src[2]  = eth_irq;
+    plic_src[3]  = ext_irq;
   end
   legend_plic u_plic (
       .clk, .rst(!core_rst_n),

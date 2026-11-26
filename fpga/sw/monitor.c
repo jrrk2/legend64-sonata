@@ -797,8 +797,60 @@ static int sflash_load_image(void) {
 }
 #endif
 
+#ifdef SONATA
+// ---------------------------------------------------------------- the board's Ethernet controller (KSZ8851SNL)
+// Behind the SPI host of the earlier Sonata Linux design (spi_wb: registers at 0x4000_2000, the bytes to send in
+// a buffer at +0x1000, those received at +0x1800), used here exactly as that design's BIOS used it. The chip's
+// reset pin is bit 0 of 0x4000_004c (1 = held in reset); bit 1 there reads the chip's interrupt line (PLIC source
+// 3). Linux drives the chip. The monitor pulses the reset once as it starts -- the chip can lose step with the
+// SPI bus and then only its reset pin recovers it -- and 'e' shows that the chip is there and answers: reset,
+// chip ID (register 0xC0: 0x887x), a register written and read back, the interrupt line. Nothing is left enabled.
+#define ETH_SPI(o) REG32(0x40002000 + (o))
+#define ETH_PINS   REG32(0x4000004c)
+#ifndef ETH_RESET_MS
+#define ETH_RESET_MS 20                    /* held in reset; five times as long before the chip is spoken to */
+#endif
+enum { ESPI_CFG = 0x0c, ESPI_CONTROL = 0x10, ESPI_STATUS = 0x14, ESPI_START = 0x18, ESPI_CS = 0x28, ESPI_TX = 0x1000, ESPI_RX = 0x1800 };
+static void wait_ms(unsigned ms) { for (uint64_t t0 = MTIME; MTIME - t0 < (uint64_t)(CLOCK_HZ / 1000) * ms; ) ; }
+static void eth_reset(void) { ETH_PINS = 1; wait_ms(ETH_RESET_MS); ETH_PINS = 0; }
+static uint32_t eth_xfer4(uint32_t tx) {              // four bytes within one chip select, the first in bits 7:0
+  ETH_SPI(ESPI_TX) = tx;
+  ETH_SPI(ESPI_CS) = 0; ETH_SPI(ESPI_START) = 4;
+  for (int n = 100000; !(ETH_SPI(ESPI_STATUS) & (1u << 26)) && n; n--) ;
+  ETH_SPI(ESPI_CS) = 1;
+  return ETH_SPI(ESPI_RX);
+}
+static uint32_t eth_op(int wr, uint8_t reg) {         // a 16-bit register: two of the four byte enables of its word
+  return ((wr ? 0x40 : 0x00) | ((reg & 2 ? 0xc : 0x3) << 2) | (reg >> 6)) | (((reg << 2) & 0xf0) << 8);
+}
+static uint16_t eth_rd(uint8_t reg) { return eth_xfer4(eth_op(0, reg)) >> 16; }
+static void eth_wr(uint8_t reg, uint16_t v) { eth_xfer4(eth_op(1, reg) | (uint32_t)v << 16); }
+static void eth_check(void) {
+  eth_reset(); wait_ms(5 * ETH_RESET_MS);
+  ETH_SPI(ESPI_CONTROL) = 1u << 31; wait_ms(1);       // as the BIOS: the host reset, most significant bit first,
+  ETH_SPI(ESPI_CFG) = (1u << 29) | 1; ETH_SPI(ESPI_CS) = 1;   // mode 0, clk / 4; the chip select pulsed
+  for (int i = 0; i < 10; i++) { ETH_SPI(ESPI_CS) = 0; ETH_SPI(ESPI_CS) = 1; }
+  uint16_t id = eth_rd(0xc0);
+  puts_("  chip ID "); puthex(id, 4); puts_((id & 0xfff0) == 0x8870 ? " (KSZ8851)\n" : " (NOT a KSZ8851)\n");
+  uint16_t mac = eth_rd(0x10);
+  eth_wr(0x10, 0x5aa5); uint16_t b1 = eth_rd(0x10); eth_wr(0x10, 0xa55a); uint16_t b2 = eth_rd(0x10); eth_wr(0x10, mac);
+  puts_("  MARL "); puthex(mac, 4); puts_(", written 5aa5 a55a, read "); puthex(b1, 4); putch(' '); puthex(b2, 4); putch('\n');
+  int i0 = (ETH_PINS >> 1) & 1;
+  eth_wr(0x90, 0x8000);                               // interrupt on a change of link only
+  uint16_t isr = eth_rd(0x92); int i1 = (ETH_PINS >> 1) & 1;
+  eth_wr(0x90, 0); eth_wr(0x92, 0xffff); int i2 = (ETH_PINS >> 1) & 1;
+  puts_("  ISR "); puthex(isr, 4); puts_(", interrupt line: masked "); putdec(i0); puts_(", link change enabled "); putdec(i1);
+  puts_(", cleared "); putdec(i2); puts_("; P1SR "); puthex(eth_rd(0xf8), 4); putch('\n');
+  int ok = (id & 0xfff0) == 0x8870 && b1 == 0x5aa5 && b2 == 0xa55a && !i0 && !i2 && i1 == (isr >> 15);
+  puts_(ok ? "  Ethernet controller: OK\n" : "  Ethernet controller: FAILED\n");
+}
+#endif
+
 int main(void) {
   LEDS = 1;
+#ifdef SONATA
+  eth_reset();
+#endif
   puts_("\n\nlegend64 on " BOARD " - RV64GC boot monitor\n");
   int ddr_bad = 0;
   (void)ddr_bad;
@@ -874,6 +926,7 @@ int main(void) {
     else if (c == 'g') go_image();
 #ifdef SONATA
     else if (c == 'F') { putch('\n'); sflash_id(); }
+    else if (c == 'e') { putch('\n'); eth_check(); }
     else if (c == 'W') { putch('\n'); sflash_write_image(0); }
     else if (c == 'K') { putch('\n'); sflash_write_image(SF_KERNEL); }
     else if (c == 'A') {                 // 'A' and eight hex digits: the loaded image as it is at that flash address
