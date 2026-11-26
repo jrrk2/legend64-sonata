@@ -27,7 +27,8 @@ module legend64_sonata_sys #(
     parameter int          CACHE_LINES_LOG2 = 10,
     parameter int          TLB_ENTRIES      = 8,
     parameter int          HR_LATENCY       = 3,
-    parameter logic [15:0] HR_CR0           = 16'h8FE7
+    parameter logic [15:0] HR_CR0           = 16'h8FE7,
+    parameter int unsigned LCD_MS_CYCLES    = CLK_HZ / 1000   // the LCD's delays, clocks in a millisecond (simulation: fewer)
 ) (
     input  wire        clk,
     input  wire        clk270,
@@ -63,7 +64,14 @@ module legend64_sonata_sys #(
     output wire        eth_mosi,
     input  wire        eth_miso,
     output wire        eth_rst_n,
-    input  wire        eth_int_n
+    input  wire        eth_int_n,
+    // the LCD (ST7735, 160x128): write-only SPI, data/command, reset (active low), backlight
+    output wire        lcd_rst,
+    output wire        lcd_dc,
+    output wire        lcd_copi,
+    output wire        lcd_clk,
+    output wire        lcd_cs,
+    output wire        lcd_backlight
 );
   localparam int MEM_ADDR_BITS = 23;     // 8 MiB
   localparam int          ROM_BITS = 25;             // the serial flash, 32 MiB, read-only at ROM_BASE
@@ -128,6 +136,24 @@ module legend64_sonata_sys #(
   wire [13:0]  dcsr_addr;
   wire [31:0]  dcsr_wdata;
   reg  [31:0]  dcsr_rdata;
+  // ---- the LCD's frame buffer (legend_lcdfb.sv): memory on this port from 0x4000_4000, 40,960 bytes of pixels
+  // (160 x 128, RGB565, what Linux's simple-framebuffer wants) and at 0x4000_e000 its register. The SoC's
+  // request is soc_dcsr_req; everything else on this port sees dcsr_req, which is that without the frame
+  // buffer's accesses (the registers below decode five address bits and would answer all over its range).
+  // The frame buffer takes the access as the core makes it (byte enables, 64 bits) and answers at once.
+  wire         soc_dcsr_req, fb_ack;
+  wire [7:0]   dcsr_be;
+  wire [63:0]  dcsr_wdata64, fb_q;
+  wire         fb_sel = dcsr_addr[13:12] != 2'b00;
+  assign dcsr_req = soc_dcsr_req && !fb_sel;
+  assign fb_ack   = soc_dcsr_req && fb_sel;
+  legend_lcdfb #(.CLK_HZ(CLK_HZ), .MS_CYCLES(LCD_MS_CYCLES)) u_lcdfb (
+      .clk(clk), .rst(rst),
+      .addr({dcsr_addr[13:12] - 2'b01, dcsr_addr[11:1]}), .we(fb_ack && dcsr_we ? dcsr_be : 8'h00),
+      .wdata(dcsr_wdata64), .rdata(fb_q),
+      .lcd_rst(lcd_rst), .lcd_dc(lcd_dc), .lcd_copi(lcd_copi), .lcd_clk(lcd_clk), .lcd_cs(lcd_cs),
+      .lcd_backlight(lcd_backlight));
+  // ---- (end of the frame buffer)
   // ... and the serial flash, one byte at a time: +0x40 write a byte to send (the access is answered when its
   // eight bits are done), read the byte that came back; +0x44 bit 0 the chip select (1 = not selected),
   // bits 15:8 the clock divider (sck = clk / (2 * (div + 1))).
@@ -211,8 +237,9 @@ module legend64_sonata_sys #(
       .clk_meas_hz(clk_meas_hz),
       .mem_req(mem_req), .mem_we(mem_we), .mem_addr(mem_addr), .mem_wdata(mem_wdata),
       .mem_ack(mem_ack), .mem_rdata(mem_rdata),
-      .dcsr_req(dcsr_req), .dcsr_we(dcsr_we), .dcsr_addr(dcsr_addr), .dcsr_wdata(dcsr_wdata),
-      .dcsr_ack(dcsr_ack), .dcsr_rdata(dcsr_rdata),
+      .dcsr_req(soc_dcsr_req), .dcsr_we(dcsr_we), .dcsr_addr(dcsr_addr), .dcsr_wdata(dcsr_wdata),
+      .dcsr_ack(dcsr_ack || fb_ack), .dcsr_rdata(fb_sel ? fb_q[31:0] : dcsr_rdata),
+      .dcsr_be(dcsr_be), .dcsr_wdata64(dcsr_wdata64), .dcsr_wide(fb_sel), .dcsr_rdata_hi(fb_q[63:32]),
       .uart_tx(uart_tx), .uart_rx(uart_rx), .led(led), .dip(8'h00), .btn(5'h00),
       .ext_irq(eth_irq),
       // the VC707's MAC is not used: its clocks are this clock, its streams idle
@@ -259,6 +286,13 @@ module legend64_sonata #(
     input  wire        ethmac_cipo,
     output wire        ethmac_rst,
     input  wire        ethmac_intr,
+    // the LCD
+    output wire        lcd_rst,
+    output wire        lcd_dc,
+    output wire        lcd_copi,
+    output wire        lcd_clk,
+    output wire        lcd_cs,
+    output wire        lcd_backlight,
     inout  wire [7:0]  hyperram_dq,
     inout  wire        hyperram_rwds,
     output wire        hyperram_ckp,
@@ -336,7 +370,9 @@ module legend64_sonata #(
       .hr_rwds_o(hr_rwds_o), .hr_rwds_t(hr_rwds_t), .hr_rwds_i(hr_rwds_i),
       .spi_sck(appspi_clk), .spi_cs_n(appspi_cs), .spi_mosi(appspi_d0), .spi_miso(appspi_d1),
       .eth_sck(ethmac_sclk), .eth_cs_n(ethmac_cs), .eth_mosi(ethmac_copi), .eth_miso(ethmac_cipo),
-      .eth_rst_n(ethmac_rst), .eth_int_n(ethmac_intr)
+      .eth_rst_n(ethmac_rst), .eth_int_n(ethmac_intr),
+      .lcd_rst(lcd_rst), .lcd_dc(lcd_dc), .lcd_copi(lcd_copi), .lcd_clk(lcd_clk), .lcd_cs(lcd_cs),
+      .lcd_backlight(lcd_backlight)
   );
   assign appspi_d2 = 1'b1;
   assign appspi_d3 = 1'b1;

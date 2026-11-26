@@ -52,8 +52,9 @@ read_verilog -sv [list \
     $root/fpga/rtl/legend_ram.sv $root/fpga/rtl/legend_cache.sv $root/fpga/rtl/legend_flash.sv \
     $root/fpga/rtl/legend_freq.sv $root/fpga/rtl/legend_spi.sv $root/fpga/rtl/legend_spirom.sv \
     $root/fpga/rtl/sonata_spi/spi_core.sv $root/fpga/rtl/sonata_spi/spi_buf_ram.sv $root/fpga/rtl/sonata_spi/spi_wb.sv \
+    $root/fpga/rtl/legend_lcdfb.sv \
     $root/fpga/rtl/legend64_soc.sv $root/fpga/rtl/legend64_sonata.sv]
-read_verilog [list $root/fpga/rtl/hyperram/hr_ddr.v $root/fpga/rtl/hyperram/hr_line_adapter.v]
+read_verilog [list $root/fpga/rtl/sonata_lcd/lcd_init_rom.v $root/fpga/rtl/hyperram/hr_ddr.v $root/fpga/rtl/hyperram/hr_line_adapter.v]
 read_xdc $root/fpga/legend64_sonata.xdc
 read_xdc -unmanaged $root/fpga/legend64_sonata_timing.xdc
 
