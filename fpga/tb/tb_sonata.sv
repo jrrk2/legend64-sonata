@@ -95,6 +95,21 @@ module tb;
     uart_rx = 1; #(BIT);
   endtask
 
+  // +hrload=<file>: the HyperRAM model's memory read from a hex file of 16-bit words ({byte 2w, byte 2w+1}),
+  // as scripts/hrload.py writes from a boot image; with +go the monitor is told to start it.
+  bit go = 0;
+  // +pcs=<ms>: where the core is, every so many simulated milliseconds (for a boot that prints nothing)
+  real pcs = 0;
+  initial if ($value$plusargs("pcs=%f", pcs)) forever begin
+    #(pcs * 1.0e6);
+    $display("\n@@ %0.0f ms: pc %h priv %0d mcause %h mepc %h mtval %h", $realtime / 1.0e6, dut.u_soc.u_core.ir_pc,
+             dut.u_soc.u_core.priv, dut.u_soc.u_core.mcause, dut.u_soc.u_core.mepc, dut.u_soc.u_core.mtval);
+  end
+  string hrfile;
+  initial begin
+    go = $test$plusargs("go");
+    if ($value$plusargs("hrload=%s", hrfile)) $readmemh(hrfile, ram.mem);
+  end
   initial begin
     repeat (20) @(posedge clk);
     rst <= 0; ref_rst <= 0;
@@ -102,6 +117,10 @@ module tb;
       begin #(max_ms * 1.0e6); $display("\n@@ timeout"); end
       begin
         wait (prompts == 1);
+        if (go) begin               // +go: start what +hrload put in the HyperRAM, and run to the time limit
+          #(2 * BIT) send("g");
+          wait (0);
+        end
         #(2 * BIT) send("i");
         wait (prompts == 2);
         #(2 * BIT);

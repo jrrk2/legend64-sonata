@@ -58,7 +58,7 @@ read_xdc -unmanaged $root/fpga/legend64_sonata_timing.xdc
 synth_design -top legend64_sonata -part xc7a50tcsg324-1 -verilog_define SYNTHESIS \
     -generic MMCM_MULT=$mult -generic MMCM_DIV=$div -generic RD_PHASE=[format %.4f $phase] \
     -generic HR_LATENCY=$lat -generic HR_CR0=16'h$cr0 -generic CLK_HZ=$clk_hz -generic BUILD_ID=32'h$build_id \
-    -generic BOOT_HEX=$boot_hex -generic CACHE_LINES_LOG2=$cache_log2
+    -generic BOOT_HEX=$boot_hex -generic CACHE_LINES_LOG2=$cache_log2 -generic BAUD=[expr {[info exists ::env(LEGEND_BAUD)] ? $::env(LEGEND_BAUD) : 115200}]
 write_checkpoint -force $out/synth.dcp
 report_utilization -file $out/util_synth.rpt
 puts "STAGE synth done"

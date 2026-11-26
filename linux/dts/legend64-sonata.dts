@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+/*
+ * legend64 on the lowRISC Sonata - one RV64GC hart, Sv39, 8 MiB of HyperRAM.
+ * CLINT, PLIC and UART as on the VC707 (QEMU "virt" addresses); no Ethernet, no flash, no reboot register.
+ * The monitor overwrites the clock properties with the measured clock before it starts OpenSBI.
+ */
+#ifndef TIMEBASE_HZ
+#define TIMEBASE_HZ 50000000
+#endif
+#ifndef BOOTARGS
+#define BOOTARGS "console=ttyS0,115200 earlycon rdinit=/init"
+#endif
+
+/dts-v1/;
+
+/ {
+	#address-cells = <2>;
+	#size-cells = <2>;
+	compatible = "legend,legend64-sonata", "legend,legend64";
+	model = "legend64 RV64GC on lowRISC Sonata";
+
+	aliases {
+		serial0 = &uart0;
+	};
+
+	chosen {
+		bootargs = BOOTARGS;
+		stdout-path = "serial0:115200n8";
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		timebase-frequency = <TIMEBASE_HZ>;
+
+		cpu0: cpu@0 {
+			device_type = "cpu";
+			compatible = "legend,legend64", "riscv";
+			reg = <0>;
+			status = "okay";
+			riscv,isa = "rv64imafdc_zicsr_zifencei";
+			riscv,isa-base = "rv64i";
+			riscv,isa-extensions = "i", "m", "a", "f", "d", "c",
+					       "zicsr", "zifencei";
+			mmu-type = "riscv,sv39";
+			clock-frequency = <TIMEBASE_HZ>;
+
+			cpu0_intc: interrupt-controller {
+				compatible = "riscv,cpu-intc";
+				#interrupt-cells = <1>;
+				interrupt-controller;
+			};
+		};
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x0 0x00800000>;	/* 8 MiB */
+	};
+
+	soc {
+		compatible = "simple-bus";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		clint: clint@2000000 {
+			compatible = "sifive,clint0", "riscv,clint0";
+			reg = <0x0 0x02000000 0x0 0x10000>;
+			interrupts-extended = <&cpu0_intc 3>, <&cpu0_intc 7>;
+		};
+
+		plic: interrupt-controller@c000000 {
+			compatible = "sifive,plic-1.0.0", "riscv,plic0";
+			reg = <0x0 0x0c000000 0x0 0x4000000>;
+			#address-cells = <0>;
+			#interrupt-cells = <1>;
+			interrupt-controller;
+			interrupts-extended = <&cpu0_intc 11>, <&cpu0_intc 9>;
+			riscv,ndev = <31>;
+		};
+
+		uart0: serial@10000000 {
+			/* no transmit FIFO: "ns16550a" would make the 8250 driver write 16 bytes per interrupt */
+			compatible = "ns16550";
+			reg = <0x0 0x10000000 0x0 0x100>;
+			reg-shift = <0>;
+			reg-io-width = <1>;
+			interrupt-parent = <&plic>;
+			interrupts = <10>;
+			/* The hardware ignores the divisor latch: always 115200 8N1. */
+			clock-frequency = <1843200>;
+			current-speed = <115200>;
+		};
+	};
+};

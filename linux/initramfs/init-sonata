@@ -1,0 +1,17 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# legend64 on the Sonata: busybox on the serial console, in 6 MiB.
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+/bin/busybox mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+/bin/busybox --install -s
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+hostname -F /etc/hostname
+echo
+echo "=============================================================="
+echo " legend64 on Sonata  -  $(uname -s -r -m)"
+echo " cpu : $(sed -n 's/^isa[^:]*: //p' /proc/cpuinfo | head -n 1)"
+echo " mem : $(sed -n 's/^MemTotal: *//p' /proc/meminfo) total, $(sed -n 's/^MemFree: *//p' /proc/meminfo) free"
+echo "=============================================================="
+while :; do setsid cttyhack /bin/sh; echo "shell exited - respawning"; done

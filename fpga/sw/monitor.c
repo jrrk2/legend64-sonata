@@ -507,7 +507,10 @@ static void boot(void (*entry)(uint64_t, uint64_t), uint64_t arg) {
   puts_("\njumping to 0x"); puthex((uint64_t)entry, 10); puts_(" a1=0x"); puthex(arg, 10); putch('\n');
   eth_stop();                                  // no DMA into memory the next stage owns
   while (!(UART_LSR & 0x40)) ;                 // let the last character out
-  entry(0, arg);
+  // Through a volatile pointer: with the entry a constant (the 'g' command), GCC 14 at -O2 took the call
+  // for unreachable and made the wait above a loop with no exit -- the monitor printed "jumping" and hung.
+  void (*volatile go)(uint64_t, uint64_t) = entry;
+  go(0, arg);
 }
 
 // Wait up to `ms` for *flag, serving the network meanwhile. Returns 0 when the flag is set,
@@ -740,7 +743,11 @@ int main(void) {
     else if (c == 'R') { putch('\n'); reconfigure(); }
 #endif
     else if (c == 'L') serial_load();
-    else if (c == 'g') boot((void (*)(uint64_t, uint64_t))DDR_BASE, 0);
+    else if (c == 'g') {
+      // a device tree loaded with the image, 0x1f0000 into memory (just below where the kernel goes), is passed on
+      uint64_t dt = DDR_BASE + 0x1f0000;
+      boot((void (*)(uint64_t, uint64_t))DDR_BASE, be32((const uint8_t *)dt) == 0xd00dfeed ? dt : 0);
+    }
     else continue;
     puts_("> ");
   }
