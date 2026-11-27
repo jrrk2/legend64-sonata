@@ -81,6 +81,9 @@ int sdram_init(void);             // LiteX's liblitedram, built from the LiteX s
 #define NO_NET     1
 #define NO_FLASH   1
 #define NO_DDR_SOFT 1
+#define LCD_FB     0x40004000UL            // the LCD's frame buffer: 160 x 128 pixels of 16 bits (RGB565), row by row
+#define LCD_REG    REG64(0x4000e000)       // bit 0 the panel is initialised, bit 1 the hardware's test pattern; 63:32 frames sent
+static int lcd_ok;
 #define HR(i)      REG32(0x40000000 + 4 * (i))   // 0 ID0, 1 ID1, 2 CR0, 3 reads not answered, 4 writes with
                                                  // the additional latency, 5 reads answered from the write
                                                  // buffer, 6 controller cycles of the last write << 8 | read
@@ -439,6 +442,9 @@ static void status(void) {
   puts_(", "); putdec(HR(3)); puts_(" reads not answered, "); putdec(HR(4)); puts_(" writes with the additional latency");
   puts_("\n  "); putdec(HR(5)); puts_(" reads from the write buffer; last read "); putdec(HR(6) & 0xff);
   puts_(", last write "); putdec(HR(6) >> 8 & 0xff); puts_(" cycles on the bus");
+  { uint64_t l = LCD_REG;
+    puts_("\n  LCD frame buffer: "); puts_(lcd_ok ? "OK" : "FAILED"); puts_(l & 1 ? ", panel initialised, " : ", panel not yet initialised, ");
+    putdec(l >> 32); puts_(" frames sent"); if (l & 2) puts_(", TEST PATTERN"); }
 #else
   puts_(", DDR3 "); puts_((st >> 16) & 1 ? "calibrated" : "NOT calibrated");
   puts_("\n  ethernet 02:00:00:fa:b1:e5 192.168.1.51, link "); puts_(es & 1 ? "up" : "down");
@@ -856,9 +862,70 @@ static void eth_check(void) {
 }
 #endif
 
+#ifdef SONATA
+// ---------------------------------------------------------------- the board's LCD
+// The hardware (legend_lcdfb.sv) initialises the panel and sends it the frame buffer for ever; the frame buffer
+// is memory. lcd_check() writes and reads it in every access size; lcd_screen() draws what is to be seen after
+// reset: a white line round the edge of the panel, the name and the build, eight colour bars (white, yellow,
+// cyan, green, magenta, red, blue, black), a ramp of each of red, green and blue from dark at the left, the
+// three names in their colours. Each part is written with a different access size (8, 16, 32, 64 bits), so the
+// picture also shows that all of them arrive. scripts/lcd_expect.py makes the same picture for the simulation.
+#include "font8x8.h"
+#define REG16(a) (*(volatile uint16_t *)(a))
+#define LCD_W 160
+#define LCD_H 128
+#define LCD16(x, y) REG16(LCD_FB + 2 * ((y) * LCD_W + (x)))
+static int lcd_check(void) {
+  int ok = 1;
+  for (int k = 0; k < 2; k++) {
+    uint64_t a = LCD_FB + (k ? 0x9ff8 : 0x2008), old = REG64(a);
+    REG64(a) = 0x8877665544332211UL;
+    for (int i = 0; i < 8; i++) ok &= REG8(a + i) == 0x11 * (i + 1);
+    for (int i = 0; i < 4; i++) ok &= REG16(a + 2 * i) == 0x2211 + 0x2222 * i;
+    ok &= REG32(a) == 0x44332211 && REG32(a + 4) == 0x88776655;
+    REG8(a + 2) = 0xa5; REG16(a + 4) = 0xc3d2;
+    ok &= REG64(a) == 0x8877c3d244a52211UL;
+    REG32(a + 4) = 0x0badcafe; REG8(a + 7) = 0x5a; REG16(a) = 0x1234;
+    ok &= REG64(a) == 0x5aadcafe44a51234UL;
+    REG64(a) = old;
+    ok &= REG64(a) == old;
+  }
+  return ok;
+}
+static void lcd_text(int x, int y, const char *s, uint16_t fg) {
+  for (; *s; s++, x += 8)
+    for (int r = 0; r < 8; r++)
+      for (int c = 0; c < 8; c++) LCD16(x + c, y + r) = (font8x8[(*s - 32) & 127][r] >> c & 1) ? fg : 0;
+}
+static void lcd_screen(void) {
+  static const uint16_t bar[8] = { 0xffff, 0xffe0, 0x07ff, 0x07e0, 0xf81f, 0xf800, 0x001f, 0x0000 };
+  char b[15] = "build ";
+  for (int i = 0; i < LCD_W * LCD_H / 4; i++) REG64(LCD_FB + 8 * i) = 0;
+  lcd_text(4, 3, "legend64 on " BOARD, 0xffff);
+  for (int i = 0; i < 8; i++) b[6 + i] = "0123456789abcdef"[BUILD_ID >> (28 - 4 * i) & 15];
+  b[14] = 0;
+  lcd_text(4, 13, b, 0x07ff);
+  for (int y = 24; y < 72; y++)                                   // the bars: 64-bit writes
+    for (int i = 0; i < LCD_W / 4; i++) REG64(LCD_FB + 2 * (y * LCD_W + 4 * i)) = bar[i / 5] * 0x0001000100010001UL;
+  for (int y = 74; y < 98; y++)                                   // the ramps: 32-bit writes
+    for (int x = 0; x < LCD_W; x += 2) {
+      uint32_t p0 = y < 82 ? (x / 5) << 11 : y < 90 ? (x * 2 / 5) << 5 : x / 5;
+      uint32_t p1 = y < 82 ? ((x + 1) / 5) << 11 : y < 90 ? ((x + 1) * 2 / 5) << 5 : (x + 1) / 5;
+      REG32(LCD_FB + 2 * (y * LCD_W + x)) = p0 | p1 << 16;
+    }
+  lcd_text(4, 101, "RED", 0xf800); lcd_text(36, 101, "GREEN", 0x07e0); lcd_text(84, 101, "BLUE", 0x001f);
+  lcd_text(4, 112, "160x128 RGB565", 0xffff);
+  for (int i = 0; i < 2 * LCD_W; i++) { REG8(LCD_FB + i) = 0xff; REG8(LCD_FB + 2 * (LCD_H - 1) * LCD_W + i) = 0xff; }   // bytes
+  for (int y = 0; y < LCD_H; y++)
+    for (int i = 0; i < 2; i++) { REG8(LCD_FB + 2 * y * LCD_W + i) = 0xff; REG8(LCD_FB + 2 * (y * LCD_W + LCD_W - 1) + i) = 0xff; }
+}
+#endif
+
 int main(void) {
   LEDS = 1;
 #ifdef SONATA
+  lcd_ok = lcd_check();
+  lcd_screen();
   eth_reset();
 #endif
   puts_("\n\nlegend64 on " BOARD " - RV64GC boot monitor\n");
@@ -938,6 +1005,8 @@ int main(void) {
 #ifdef SONATA
     else if (c == 'F') { putch('\n'); sflash_id(); }
     else if (c == 'e') { putch('\n'); eth_check(); }
+    else if (c == 'l') { putch('\n'); lcd_ok = lcd_check(); lcd_screen(); LCD_REG = 0; status(); }   // the LCD's picture again
+    else if (c == 'P') { putch('\n'); LCD_REG ^= 2; status(); }                                    // the hardware's test pattern, on and off
 #ifndef SONATA_NO_FLASH_WRITE           /* a monitor for trying things on a board whose flash must stay as it is */
     else if (c == 'Q') {                 // set the flash's QE bit (it keeps it): write enable, write status register 2
       putch('\n');

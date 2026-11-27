@@ -60,3 +60,6 @@ if {$N_CROSS > 1} {
     set_multicycle_path $N_CROSS -setup -rise_from [get_clocks hr_ck] -fall_to $clkrd
     set_multicycle_path $N_CROSS -setup -fall_from [get_clocks hr_ck] -rise_to $clkrd
 }
+
+# the LCD: SPI at a quarter of the core clock at most (12.5 MHz), data changed half an SPI period from the edge that takes it
+set_false_path -to [get_ports {lcd_rst lcd_dc lcd_copi lcd_clk lcd_cs lcd_backlight}]

@@ -22,6 +22,7 @@ module tb;
                 .BOOT_HEX("build/fpga/boot_sim.hex")) dut (
       .clk, .rst, .ddr_ready(1'b1), .ddr_soft(1'b0),
       .dcsr_req(), .dcsr_we(), .dcsr_addr(), .dcsr_wdata(), .dcsr_ack(1'b0), .dcsr_rdata(32'h0),
+      .dcsr_be(), .dcsr_wdata64(), .dcsr_wide(1'b0), .dcsr_rdata_hi(32'h0),
       .mem_req, .mem_we, .mem_addr, .mem_wdata, .mem_ack, .mem_rdata,
       .uart_tx, .uart_rx(1'b1), .led, .dip(8'h00), .btn(5'h0), .ext_irq(1'b0),
       .mac_clk, .mac_rst(rst), .mac_tx_clk(mac_clk), .mac_tx_rst(rst), .tx_pcs_frames(16'h0), .rx_tdata, .rx_tvalid, .rx_tlast, .rx_tuser(1'b0),

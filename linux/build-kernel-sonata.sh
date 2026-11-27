@@ -14,7 +14,11 @@ x=${XIP:+-xip}; [ "${ROOT:-}" = cramfs ] && x=$x-cramfs
 # NET=1: Ethernet (kernel/sonata-net.fragment, kernel/patches/sonata-net.patch and the drivers in drivers/sonata-net/);
 # results and build directory carry -net
 n=${NET:+-net}
-src=$main/kernel/src/linux-$KVER; build=$here/kernel/build-sonata$x$n
+# FB=1: the LCD as /dev/fb0 (kernel/sonata-fb.fragment: simple-framebuffer on the frame buffer the hardware shows);
+# FBCON=1 (implies FB=1): a text console on it as well (kernel/sonata-fbcon.fragment). Results and build directory
+# carry -fb or -fbcon; nothing is patched
+fb=${FB:+-fb}; [ -n "${FBCON:-}" ] && fb=-fbcon
+src=$main/kernel/src/linux-$KVER; build=$here/kernel/build-sonata$x$n$fb
 patches=(); [ -n "$x" ] && patches+=("$here/kernel/patches/sonata-xip.patch"); [ -n "$n" ] && patches+=("$here/kernel/patches/sonata-net.patch")
 if [ ${#patches[@]} -gt 0 ]; then
     # mainline does not run in place in 8 MiB as it is (kernel/patches/sonata-xip.patch), and has no driver for the
@@ -44,6 +48,7 @@ mkdir -p "$build" "$here/out"
 # the initramfs: the bring-up one, with an init that does not try the network
 root=$build/initramfs-root; rm -rf "$root"; cp -a "$main/initramfs/root" "$root"
 install -m 755 "$here/initramfs/init-sonata" "$root/init"; echo sonata > "$root/etc/hostname"
+install -m 755 "$here/initramfs/fbtest" "$root/bin/fbtest"
 (cd "$root" && find . | LC_ALL=C sort | cpio --quiet -o -H newc -R 0:0) > "$build/initramfs.cpio"
 sed "s|@INITRAMFS@|$build/initramfs.cpio|" "$here/kernel/sonata.fragment" > "$build/fragment"
 [ -n "${XIP:-}" ] && cat "$here/kernel/sonata-xip.fragment" >> "$build/fragment"
@@ -53,6 +58,8 @@ if [ "${ROOT:-}" = cramfs ]; then
     cat "$here/kernel/sonata-cramfs.fragment" >> "$build/fragment"
 fi
 [ -n "$n" ] && cat "$here/kernel/sonata-net.fragment" >> "$build/fragment"
+[ -n "$fb" ] && cat "$here/kernel/sonata-fb.fragment" >> "$build/fragment"
+[ "$fb" = -fbcon ] && cat "$here/kernel/sonata-fbcon.fragment" >> "$build/fragment"
 # The kernel in place with the network in it does not link with this binutils (2.46) as it is: "relocation truncated
 # to fit: R_RISCV_RVC_JUMP" -- a tail call the linker had shortened to a two-byte jump ends up out of its reach.
 # Compiled without linker relaxation it links (the text, which is in the flash, grows by a few per cent).
@@ -61,7 +68,7 @@ mk() { make -C "$src" O="$build" ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu- "${
 mk KCONFIG_ALLCONFIG="$build/fragment" allnoconfig > /dev/null
 img=Image; [ -n "${XIP:-}" ] && img=xipImage
 mk -j"$JOBS" $img
-v=${x#-xip}$n; cp "$build/arch/riscv/boot/$img" "$here/out/$img-sonata$v"; cp "$build/.config" "$here/out/kernel-sonata$x$n.config"
+v=${x#-xip}$n$fb; cp "$build/arch/riscv/boot/$img" "$here/out/$img-sonata$v"; cp "$build/.config" "$here/out/kernel-sonata$x$n$fb.config"
 # What goes into the flash for the kernel that runs in place: the image, and a second copy of its initialised data
 # where the data is LINKED (the image's start plus the distance from _start to _sdata). Before the MMU is on the
 # kernel reads some variables at their linked distance from the code it is running in the flash (not all are

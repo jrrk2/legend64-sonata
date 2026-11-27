@@ -52,12 +52,19 @@ read_verilog -sv [list \
     $root/fpga/rtl/legend_ram.sv $root/fpga/rtl/legend_cache.sv $root/fpga/rtl/legend_flash.sv \
     $root/fpga/rtl/legend_freq.sv $root/fpga/rtl/legend_spi.sv $root/fpga/rtl/legend_spirom.sv \
     $root/fpga/rtl/sonata_spi/spi_core.sv $root/fpga/rtl/sonata_spi/spi_buf_ram.sv $root/fpga/rtl/sonata_spi/spi_wb.sv \
+    $root/fpga/rtl/legend_lcdfb.sv \
     $root/fpga/rtl/legend64_soc.sv $root/fpga/rtl/legend64_sonata.sv]
-read_verilog [list $root/fpga/rtl/hyperram/hr_ddr.v $root/fpga/rtl/hyperram/hr_line_adapter.v]
+read_verilog [list $root/fpga/rtl/sonata_lcd/lcd_init_rom.v $root/fpga/rtl/hyperram/hr_ddr.v $root/fpga/rtl/hyperram/hr_line_adapter.v]
 read_xdc $root/fpga/legend64_sonata.xdc
 read_xdc -unmanaged $root/fpga/legend64_sonata_timing.xdc
 
-synth_design -top legend64_sonata -part xc7a50tcsg324-1 -verilog_define SYNTHESIS \
+# -max_bram (counted in RAMB18s: the device has 150): synthesis shares out the device's block RAMs BEFORE it
+# removes what nothing uses, and the SoC's Ethernet MAC for the VC707 (its FIFOs: 73 of the 150; the Sonata does
+# not connect it and it is removed afterwards) is counted. With the device's own limit the memories that come last
+# -- four tenths of the LCD's frame buffer and the cache's tags here; with a 128 KiB cache its tags and the
+# buffers of the Ethernet's SPI host -- are built of LUTs (256 RAM128X1D for 4 KiB), with no warning. What is
+# really used must fit the device, or placement stops.
+synth_design -top legend64_sonata -part xc7a50tcsg324-1 -verilog_define SYNTHESIS -max_bram 300 \
     -generic MMCM_MULT=$mult -generic MMCM_DIV=$div -generic RD_PHASE=[format %.4f $phase] \
     -generic HR_LATENCY=$lat -generic HR_CR0=16'h$cr0 -generic CLK_HZ=$clk_hz -generic BUILD_ID=32'h$build_id \
     -generic BOOT_HEX=$boot_hex -generic CACHE_LINES_LOG2=$cache_log2 -generic BAUD=[expr {[info exists ::env(LEGEND_BAUD)] ? $::env(LEGEND_BAUD) : 115200}]

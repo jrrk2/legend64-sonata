@@ -14,6 +14,7 @@ module tb;
   parameter logic [15:0] HR_CR0 = 16'h8FE7;
   parameter BOOT_HEX = "build/fpga/boot_sonata_sim.hex";
   parameter int CACHE_LINES_LOG2 = 10;
+  parameter int unsigned LCD_MS_CYCLES = 50;     // a millisecond of the LCD's initialisation delays is this many clocks here
   real T = 20.0, RD = 98.4375, TCO = 3.0, TIN = 1.0, v, max_ms = 2000.0;
   localparam real BIT = 1.0e9 / BAUD;
 
@@ -28,6 +29,7 @@ module tb;
   always @(clk) clk_rd <= #(RD / 360.0 * T) clk;
   always #20 ref_clk = ~ref_clk;         // the board's 25 MHz oscillator
 
+  wire l_rst, l_dc, l_copi, l_clk, l_cs, l_bl;        // the LCD
   wire uart_tx, hr_ready, hr_fault;
   wire e_sck, e_cs_n, e_mosi, e_miso, e_rst_n, e_int_n;
   wire f_sck, f_cs_n, f_mosi, f_miso, f_dq_oe, f_q_oe;
@@ -41,15 +43,17 @@ module tb;
 
   legend64_sonata_sys #(.CLK_HZ(CLK_HZ), .REF_HZ(25_000_000), .BAUD(BAUD), .BUILD_ID(32'h50a7_0001),
                         .BOOT_HEX(BOOT_HEX), .CACHE_LINES_LOG2(CACHE_LINES_LOG2),
-                        .HR_LATENCY(HR_LATENCY), .HR_CR0(HR_CR0)) dut (
+                        .HR_LATENCY(HR_LATENCY), .HR_CR0(HR_CR0), .LCD_MS_CYCLES(LCD_MS_CYCLES)) dut (
       .clk, .clk270, .clk_rd, .rst, .ref_clk, .ref_rst,
       .uart_tx, .uart_rx, .led, .hr_ready, .hr_fault,
+      .lcd_rst(l_rst), .lcd_dc(l_dc), .lcd_copi(l_copi), .lcd_clk(l_clk), .lcd_cs(l_cs), .lcd_backlight(l_bl),
       .hr_rst_n(h_rst_n), .hr_cs_n(h_cs_n), .hr_ck_p(h_ck_p), .hr_ck_n(h_ck_n),
       .hr_dq_o(h_dq_o), .hr_dq_t(h_dq_t), .hr_dq_i(i_dq),
       .hr_rwds_o(h_rwds_o), .hr_rwds_t(h_rwds_t), .hr_rwds_i(i_rwds),
       .spi_sck(f_sck), .spi_cs_n(f_cs_n), .spi_dq_o(f_dq_o), .spi_dq_oe(f_dq_oe), .spi_dq_i(f_dq_i),
       .eth_sck(e_sck), .eth_cs_n(e_cs_n), .eth_mosi(e_mosi), .eth_miso(e_miso), .eth_rst_n(e_rst_n), .eth_int_n(e_int_n)
   );
+
   // the Ethernet controller's SPI side; with +ethtest the monitor's 'e' is sent after the prompt and its answer awaited
   ksz8851_model eth (.rst_n(e_rst_n), .cs_n(e_cs_n), .sck(e_sck), .mosi(e_mosi), .miso(e_miso), .int_n(e_int_n));
   // the serial flash; +flload=<hex of bytes> gives it contents (scripts/flimage.py: header and boot image)
@@ -85,6 +89,46 @@ module tb;
       .violations(violations), .n_x2(n_x2), .n_trans(n_trans)
   );
 
+  // ---------------------------------------------------------------- the LCD
+  // The LCD. +lcdtest: what reaches the panel is compared with
+  //   +lcdref=<file>  the initialisation the earlier designs send (their lcd_init_rom.hex: every byte and its DC, the
+  //                   reset pulse and every delay, a millisecond being LCD_MS_CYCLES clocks here), and
+  //   +lcdexp=<file>  the picture the monitor draws after reset (scripts/lcd_expect.py), pixel for pixel;
+  // then the monitor's 'P' turns on the hardware's test pattern and that is compared. +lcdppm=<file>: the picture
+  // the panel shows at the end, as a PPM file.
+  st7735_model lcd (.rst_n(l_rst), .cs_n(l_cs), .sck(l_clk), .mosi(l_copi), .dc(l_dc));
+  logic [10:0] lcd_ref [512];
+  logic [15:0] lcd_exp [160 * 128];
+  string lcdfile;
+  bit lcd_fb_ok = 0, bl_early = 1;
+  always @(posedge l_rst) bl_early = l_bl;       // the backlight while the panel is being initialised: to be off
+  int lcd_i = 0;
+  function automatic int lcd_init_errors();
+    int e = 0, n = 0, ms = 0, a = 3;
+    real unit = LCD_MS_CYCLES * T;              // a millisecond of the ROM, in ns
+    logic [8:0] want;
+    if (lcd_ref[0][10:8] != 3'd5 || lcd_ref[1][10:8] != 3'd2 || lcd_ref[2][10:8] != 3'd6) e++;   // reset low, wait, high
+    if (lcd.resets != 1 || lcd.t_rst_high - lcd.t_rst_low < lcd_ref[1][7:0] * unit) begin e++; $display("@@ lcd: reset pulse"); end
+    while (n < 2 && a < 512) begin              // the initialisation to its end, then the frame header at 256 to its end
+      want = {lcd_ref[a][10:8] == 3'd1, lcd_ref[a][7:0]};
+      case (lcd_ref[a][10:8])
+        3'd2: ms += lcd_ref[a][7:0];
+        3'd0, 3'd1, 3'd4: begin
+          if (lcd_i >= lcd.nlog || lcd.log[lcd_i] != want) begin
+            e++; if (e < 8) $display("@@ lcd: byte %0d is %h, the reference has %h", lcd_i, lcd.log[lcd_i], want);
+          end else if (lcd.log_t[lcd_i] - (lcd_i == 0 ? lcd.t_rst_high : lcd.log_t[lcd_i - 1]) < ms * unit) begin
+            e++; if (e < 8) $display("@@ lcd: byte %0d comes before its delay of %0d ms", lcd_i, ms);
+          end
+          lcd_i++; ms = 0;
+        end
+        3'd3: n++;
+        default: e++;
+      endcase
+      a = (lcd_ref[a][10:8] == 3'd3) ? 256 : a + 1;
+    end
+    return e;
+  endfunction
+
   // ---------------------------------------------------------------- console, from the pin
   string line = "";
   int frame_errors = 0, chars = 0, prompts = 0;
@@ -102,6 +146,7 @@ module tb;
     if (line == "self-test passed") passed = 1;
     if (line == "SELF-TEST FAILED") failed = 1;
     if (line == "  Ethernet controller: OK") eth_ok = 1;
+    if (line == "  LCD frame buffer: OK") lcd_fb_ok = 1;
     if (line == "> ") prompts++;
     wait (uart_tx);
   end
@@ -145,6 +190,33 @@ module tb;
           wait (prompts == 4); #(2 * BIT) send("b");
           wait (0);
         end
+        if ($test$plusargs("lcdtest")) begin     // +lcdtest: see the LCD model above
+          automatic int e_init, e_pix = 0, e_pat = 0, f0;
+          if ($value$plusargs("lcdref=%s", lcdfile)) $readmemh(lcdfile, lcd_ref);
+          if ($value$plusargs("lcdexp=%s", lcdfile)) $readmemh(lcdfile, lcd_exp);
+          f0 = lcd.frames; wait (lcd.frames == f0 + 2);       // a frame that began after the monitor had drawn
+          e_init = lcd_init_errors();
+          for (int i = 0; i < 160 * 128; i++) if (lcd.frame[i] !== lcd_exp[i]) begin
+            if (e_pix < 8) $display("@@ lcd: pixel (%0d, %0d) is %h, expected %h", i % 160, i / 160, lcd.frame[i], lcd_exp[i]);
+            e_pix++;
+          end
+          if ($value$plusargs("lcdppm=%s", lcdfile)) lcd.ppm(lcdfile);
+          $display("\n@@ lcd: %0d bytes of initialisation and frame header, %0d differences from the reference; %0d pixels differ from the expected picture",
+                   lcd_i, e_init, e_pix);
+          $display("@@ lcd: frame every %0.2f ms, SPI clock period %0.1f ns, backlight %0d (%0d during the initialisation), model errors %0d, frame buffer check by the monitor %s",
+                   lcd.frame_period / 1.0e6, lcd.min_sck, l_bl, bl_early, lcd.bad, lcd_fb_ok ? "OK" : "not seen");
+          #(2 * BIT) send("P");
+          wait (prompts == 2);
+          f0 = lcd.frames; wait (lcd.frames == f0 + 2);
+          for (int i = 0; i < 160 * 128; i++) begin
+            automatic logic [2:0] c = ~3'((i % 160) / 16);     // {green, red, blue}
+            if (lcd.frame[i] !== {{5{c[1]}}, {6{c[2]}}, {5{c[0]}}}) e_pat++;
+          end
+          $display("@@ lcdtest: %s (test pattern: %0d pixels differ; frames %0d by the model, %0d by the hardware)",
+                   (e_init == 0 && e_pix == 0 && e_pat == 0 && lcd.bad == 0 && lcd_fb_ok && l_bl && !bl_early) ? "PASS" : "FAIL",
+                   e_pat, lcd.frames, dut.u_lcdfb.frames);
+          $finish;
+        end
         if ($test$plusargs("ethtest")) begin     // +ethtest: the monitor's check of the Ethernet controller
           #(2 * BIT) send("e");
           wait (prompts == 2);
@@ -167,6 +239,10 @@ module tb;
              passed ? "passed" : failed ? "FAILED" : "not seen", prompts, chars, frame_errors, t_first / 1.0e6, $realtime / 1.0e6);
     $display("@@ measured clock %0d Hz; HyperRAM: %0d transactions, %0d with the additional latency, %0d model violations, reads not answered %0d",
              dut.clk_meas_hz, n_trans, n_x2, violations, dut.touts);
+    if (!$test$plusargs("lcdtest")) begin        // (with +lcdppm=<file> the picture on the LCD at the end of any run)
+      $display("@@ LCD: %0d frames, model errors %0d, backlight %0d", lcd.frames, lcd.bad, l_bl);
+      if ($value$plusargs("lcdppm=%s", lcdfile)) lcd.ppm(lcdfile);
+    end
     $display("@@ cache: %0d line reads (%0d cycles, longest %0d), %0d line writes (%0d cycles, longest %0d)",
              dut.u_soc.st_rd_n, dut.u_soc.st_rd_cyc, dut.u_soc.st_rd_max, dut.u_soc.st_wr_n, dut.u_soc.st_wr_cyc, dut.u_soc.st_wr_max);
     $finish;
