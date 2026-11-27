@@ -20,7 +20,7 @@ LINUX_MAIN  ?= $(CURDIR)/linux
 DEBROOT     ?= /srv/nfs/fable64
 # the build: name and identifier of the bitstream, and the HyperRAM settings that this board runs with
 SONATA_NAME ?= sonata50
-SONATA_ID   ?= 50a70e03
+SONATA_ID   ?= 50a75d03
 SONATA_ARGS ?= 50 32 16 98.4375 3 8FE7 $(SONATA_ID) 11
 SONATA_BAUD ?= 1000000
 # the board: the machine its JTAG is on ("local" for this one), its address, where the TFTP server's files are
@@ -30,8 +30,8 @@ TFTP_DIR    ?= /srv/tftp
 
 O := linux/out
 BIT    := build/sonata/$(SONATA_NAME)/legend64_sonata.bit
-KERNEL := $(O)/xipImage-sonata-cramfs-net-fb-nfs.flash
-BOOT   := $(O)/sonata-cramfs-net-fb-boot.img
+KERNEL := $(O)/xipImage-sonata-cramfs-net-fb-sd-nfs.flash
+BOOT   := $(O)/sonata-cramfs-net-fb-sd-boot.img
 ROOT   := $(O)/rootfs-sonata.cramfs
 NET    := python3 fpga/scripts/sonata_net.py --ip $(SONATA_IP) --tftp-dir $(TFTP_DIR)
 export LINUX_MAIN TOOLS_ROOT DEBROOT VIVADO SONATA_HOST
@@ -62,9 +62,9 @@ sonata-bitstream: sonata-monitor
 
 sonata-linux: sonata-check
 	cd linux && ./build-opensbi-sonata.sh
-	cd linux && XIP=1 ROOT=cramfs NET=1 FB=1 NFS=1 ./build-kernel-sonata.sh
-	cd linux && FLASH=1 ./build-sonata-fb-image.sh
-	cd linux && NET=1 SSH=1 ./build-rootfs-sonata.sh
+	cd linux && XIP=1 ROOT=cramfs NET=1 FB=1 SD=1 NFS=1 ./build-kernel-sonata.sh
+	cd linux && FLASH=1 ./build-sonata-sd-image.sh
+	cd linux && NET=1 SSH=1 SD=1 ./build-rootfs-sonata.sh
 	python3 scripts/mkcramfs_xip.py $(O)/rootfs-sonata $(ROOT)
 
 # The monitor starts what is in the flash two seconds after a reset unless it is told to stay ("stop", asked for

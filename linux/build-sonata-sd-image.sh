@@ -18,9 +18,9 @@
 # LCD's register, and before the LCD was added they were further copies of the flash's SPI registers.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-T=/home/jonathan/riscv/tools/root
+T=${TOOLS_ROOT:-}; dtc=dtc; [ -n "$T" ] && [ -x "$T/usr/bin/dtc" ] && dtc="env LD_LIBRARY_PATH=$T/usr/lib/x86_64-linux-gnu $T/usr/bin/dtc"   # (TOOLS_ROOT's, else the one in PATH)
 dtb() { cpp -nostdinc -undef -x assembler-with-cpp -P "${args[@]}" ${DTS_DEFS:-} "$here/dts/legend64-sonata.dts" \
-          | env LD_LIBRARY_PATH=$T/usr/lib/x86_64-linux-gnu $T/usr/bin/dtc -I dts -O dtb -o "$1" -; }
+          | $dtc -I dts -O dtb -o "$1" -; }
 args=(-DSONATA_SD)
 if [ -n "${FLASH:-}" ]; then
     args+=(-DSONATA_NET -DSONATA_FB -DBOOTARGS="\"${BOOTARGS:-console=ttyS0,115200 earlycon root=mtd:rootfs rootfstype=cramfs ro init=/init}\"")
