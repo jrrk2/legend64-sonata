@@ -40,4 +40,37 @@ if [ -n "$netip" ] && [ -e /sys/class/net/eth0 ]; then
   dmesg | tail -8
   echo "@@net: $(sed -n 's/^MemFree: *//p' /proc/meminfo) free; done"
 fi
+# The microSD slot, if this kernel has it (SD=1).
+if [ -e /sys/class/mmc_host/mmc0 ]; then
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do [ -b /dev/mmcblk0 ] && break; sleep 0.2; done
+  if [ -b /dev/mmcblk0 ]; then echo " sd  : mmcblk0 $(cat /sys/block/mmcblk0/device/type) $(( $(cat /sys/block/mmcblk0/size) / 2048 )) MiB"
+  else echo " sd  : no card found"; fi
+fi
+# sdtest=<first block>,<blocks> on the kernel command line (the simulation; it WRITES the card): the partitions,
+# checksums of what is read, <blocks> blocks of /bin/busybox written from <first block> and read back from the
+# card, and with sdfs=1 a FAT partition 1 read and an ext4 partition 2 written, unmounted and read again.
+if [ -n "$sdtest" ] && [ -b /dev/mmcblk0 ]; then
+  at=${sdtest%,*}; nb=${sdtest#*,}
+  echo "@@sd: $(sed -n 's/^MemFree: *//p' /proc/meminfo) free"
+  cat /proc/partitions
+  echo "@@sd: read 0+64 $(dd if=/dev/mmcblk0 bs=512 count=64 2>/dev/null | md5sum)"
+  echo "@@sd: read 1000+300 $(dd if=/dev/mmcblk0 bs=512 skip=1000 count=300 2>/dev/null | md5sum)"
+  dd if=/bin/busybox of=/dev/mmcblk0 bs=512 seek="$at" count="$nb" conv=fsync 2>&1 | tail -n 1
+  echo 3 > /proc/sys/vm/drop_caches
+  echo "@@sd: wrote $(dd if=/bin/busybox bs=512 count="$nb" 2>/dev/null | md5sum)"
+  echo "@@sd: back  $(dd if=/dev/mmcblk0 bs=512 skip="$at" count="$nb" 2>/dev/null | md5sum)"
+  if [ -n "$sdfs" ]; then
+    mkdir -p /mnt
+    mount -t vfat -o ro /dev/mmcblk0p1 /mnt && { ls -l /mnt; echo "@@sd: fat $(md5sum < /mnt/HELLO.TXT)"; umount /mnt; }
+    mount -t ext4 /dev/mmcblk0p2 /mnt && {
+      echo "@@sd: ext4 had $(md5sum < /mnt/hello.txt)"
+      dd if=/bin/busybox of=/mnt/new.bin bs=1024 count=100 2>/dev/null; sync; umount /mnt
+      echo 3 > /proc/sys/vm/drop_caches
+      mount -t ext4 -o ro /dev/mmcblk0p2 /mnt && { echo "@@sd: ext4 wrote $(dd if=/bin/busybox bs=1024 count=100 2>/dev/null | md5sum)"; echo "@@sd: ext4 back  $(md5sum < /mnt/new.bin)"; umount /mnt; }
+    }
+  fi
+  grep -i "mmc" /proc/interrupts
+  dmesg | grep -i "mmc\|litex\|ext4\|fat" | tail -n 12
+  echo "@@sd: $(sed -n 's/^MemFree: *//p' /proc/meminfo) free; done"
+fi
 while :; do setsid cttyhack /bin/sh; echo "shell exited - respawning"; done

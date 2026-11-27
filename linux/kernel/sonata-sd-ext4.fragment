@@ -1,0 +1,3 @@
+# SD=1, SDFS contains ext4: the filesystem for a card that is Linux's own (also mounts ext2 and ext3).
+CONFIG_EXT4_FS=y
+CONFIG_EXT4_USE_FOR_EXT2=y

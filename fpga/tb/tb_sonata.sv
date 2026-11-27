@@ -64,6 +64,7 @@ module tb;
   // by DMA: its checksum is compared with the card's) and 'C' (blocks 100 and 200..203 written from memory and
   // read back, compared here with what the card now holds), with no CRC error or unknown command at the card.
   parameter int unsigned SD_BLOCKS = 32768;
+  parameter bit          SD_CMD23  = 1'b1;     // the card says it has CMD23 (0: multiple-block transfers end with CMD12)
   wire       s_clk, s_cmd_o, s_cmd_oe, s_dat_oe, c_cmd_o, c_cmd_oe;
   wire [3:0] s_dat_o, c_dat_o, c_dat_oe;
   wire       s_cmd = s_cmd_oe ? s_cmd_o : c_cmd_oe ? c_cmd_o : 1'b1;
@@ -74,7 +75,7 @@ module tb;
   bit        s_cd_n = 0, sd_rep_ok = 0, sd_wr_ok = 0, sd_sum_seen = 0;
   int        e_mem = 0, sd_both = 0;              // clocks in which host and card both drove a line
   always @(posedge s_clk) if ((s_cmd_oe && c_cmd_oe) || (s_dat_oe && c_dat_oe != 0)) sd_both++;
-  sd_model #(.BLOCKS(SD_BLOCKS)) sd (.clk(s_clk), .cmd_i(s_cmd), .cmd_o(c_cmd_o), .cmd_oe(c_cmd_oe),
+  sd_model #(.BLOCKS(SD_BLOCKS), .CMD23(SD_CMD23)) sd (.clk(s_clk), .cmd_i(s_cmd), .cmd_o(c_cmd_o), .cmd_oe(c_cmd_oe),
                                      .dat_i(s_dat), .dat_o(c_dat_o), .dat_oe(c_dat_oe));
   function automatic logic [7:0] sd_fill(input int b, input int i); return 8'((i * 5 + b * 29 + 1) ^ (i >> 2)); endfunction
   function automatic logic [7:0] sd_pat(input int b, input int i); return 8'((i * 7 + b * 13 + 5) ^ (i >> 3)); endfunction

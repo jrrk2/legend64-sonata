@@ -25,4 +25,13 @@ if [ -c /dev/fb0 ]; then
   if [ -c /dev/tty0 ]; then echo "legend64 on Sonata: Linux $(uname -r)" > /dev/tty0; echo " lcd : /dev/fb0 $(cat /sys/class/graphics/fb0/virtual_size), text console on /dev/tty0"
   else fbtest && echo " lcd : /dev/fb0 $(cat /sys/class/graphics/fb0/virtual_size) $(cat /sys/class/graphics/fb0/bits_per_pixel) bpp: eight colour bands drawn (fbtest)"; fi
 fi
+# The microSD slot, if this kernel has it (SD=1): the host is there at once, the card a moment later (the driver
+# is probed and the card identified in the background). Nothing is mounted and nothing is written: see /etc/motd.
+if [ -e /sys/class/mmc_host/mmc0 ]; then
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do [ -b /dev/mmcblk0 ] && break; sleep 0.2; done
+  if [ -b /dev/mmcblk0 ]; then
+    d=/sys/block/mmcblk0
+    echo " sd  : mmcblk0 $(cat $d/device/type) \"$(cat $d/device/name)\" $(( $(cat $d/size) / 2048 )) MiB, partitions:$(for q in $d/mmcblk0p*; do [ -e "$q" ] && echo -n " ${q##*/} $(( $(cat $q/size) / 2048 )) MiB"; done)"
+  else echo " sd  : no card found (dmesg | grep mmc)"; fi
+fi
 while :; do setsid -c /bin/bash -l </dev/console >/dev/console 2>&1; echo "shell exited - respawning"; done

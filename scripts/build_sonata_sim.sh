@@ -5,6 +5,8 @@
 set -e
 cd "$(dirname "$0")/.."
 V=verilator; [ -x tools/verilator/bin/verilator ] && V=tools/verilator/bin/verilator
+# (in a git worktree, which has no tools/: the main checkout's)
+m=$(cd "$(git rev-parse --git-common-dir 2>/dev/null)/.." 2>/dev/null && pwd) && [ "$V" = verilator ] && [ -x "$m/tools/verilator/bin/verilator" ] && V=$m/tools/verilator/bin/verilator
 [ -n "$VERILATOR" ] && V=$VERILATOR
 name=$1; shift
 mkdir -p build/sim
