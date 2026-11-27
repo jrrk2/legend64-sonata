@@ -46,6 +46,16 @@ What is needed: Vivado 2020.2, Verilator (simulation), a `riscv64-unknown-elf` G
 (`linux/README.md`), and a Debian riscv64 root to take the programs from (`DEBROOT`, default
 `/srv/nfs/fable64`, the root the VC707 boots over NFS; with the `dropbear-bin` package in it for SSH).
 
+    make sonata          # everything below, in one go
+    make sonata-flash    # onto the board: bitstream over JTAG, then kernel, root and boot image over Ethernet
+    make sonata-erase    # the whole flash erased, as on a new board
+
+The compilers and `dtc` are taken from `PATH`, the kernel source is fetched from kernel.org into `linux/` the
+first time, and what a machine keeps elsewhere (Vivado, a Debian root, the board's addresses) is set in a file
+`local.mk` beside the Makefile: its variables are listed at the top of the Makefile. Two clones of one commit
+give the same kernel, root filesystem, boot image and monitor byte for byte; a bitstream is a Vivado run.
+The steps themselves:
+
     # 1. the boot monitor (goes into the bitstream) and the bitstream: build/sonata/<name>/legend64_sonata.bit
     make -C fpga/sw sonata P=<path>/riscv64-unknown-elf- OUT=$PWD/build/fpga
     LEGEND_BAUD=1000000 bash fpga/scripts/build_sonata.sh net2 50 32 16 98.4375 3 8FE7 50a70e02 11
