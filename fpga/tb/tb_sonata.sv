@@ -14,6 +14,7 @@ module tb;
   parameter logic [15:0] HR_CR0 = 16'h8FE7;
   parameter BOOT_HEX = "build/fpga/boot_sonata_sim.hex";
   parameter int CACHE_LINES_LOG2 = 10;
+  parameter int FLASH_AW = 23;                   // the flash model's size (25: all 32 MiB, for the system that lives in it)
   parameter int unsigned LCD_MS_CYCLES = 50;     // a millisecond of the LCD's initialisation delays is this many clocks here
   real T = 20.0, RD = 98.4375, TCO = 3.0, TIN = 1.0, v, max_ms = 2000.0;
   localparam real BIT = 1.0e9 / BAUD;
@@ -72,7 +73,7 @@ module tb;
   for (genvar gi = 0; gi < 4; gi++) begin : g_sdat
     assign s_dat[gi] = s_dat_oe ? s_dat_o[gi] : c_dat_oe[gi] ? c_dat_o[gi] : 1'b1;
   end
-  bit        s_cd_n = 0, sd_rep_ok = 0, sd_wr_ok = 0, sd_sum_seen = 0;
+  bit        s_cd_n = 0, sd_nocard = 0, sd_rep_ok = 0, sd_wr_ok = 0, sd_sum_seen = 0;
   int        e_mem = 0, sd_both = 0;              // clocks in which host and card both drove a line
   always @(posedge s_clk) if ((s_cmd_oe && c_cmd_oe) || (s_dat_oe && c_dat_oe != 0)) sd_both++;
   sd_model #(.BLOCKS(SD_BLOCKS), .CMD23(SD_CMD23)) sd (.clk(s_clk), .cmd_i(s_cmd), .cmd_o(c_cmd_o), .cmd_oe(c_cmd_oe),
@@ -98,7 +99,7 @@ module tb;
   // the Ethernet controller's SPI side; with +ethtest the monitor's 'e' is sent after the prompt and its answer awaited
   ksz8851_model eth (.rst_n(e_rst_n), .cs_n(e_cs_n), .sck(e_sck), .mosi(e_mosi), .miso(e_miso), .int_n(e_int_n));
   // the serial flash; +flload=<hex of bytes> gives it contents (scripts/flimage.py: header and boot image)
-  spiflash_model flash (.cs_n(f_cs_n), .sck(f_sck), .mosi(f_mosi), .miso(f_miso), .q(f_q), .q_oe(f_q_oe));
+  spiflash_model #(.AW(FLASH_AW)) flash (.cs_n(f_cs_n), .sck(f_sck), .mosi(f_mosi), .miso(f_miso), .q(f_q), .q_oe(f_q_oe));
   // the four lines as the FPGA sees them: the flash's nibble during a quad read's data; else its single output on
   // dq[1] and what the FPGA itself drives (or the pull-ups) on the others
   assign f_mosi  = f_dq_oe ? f_dq_o[0] : 1'b1;
@@ -172,7 +173,14 @@ module tb;
 
   // ---------------------------------------------------------------- console, from the pin
   string line = "";
-  int frame_errors = 0, chars = 0, prompts = 0;
+  int frame_errors = 0, chars = 0, prompts = 0, shells = 0;
+  string shcmd;
+  initial if ($value$plusargs("shell=%s", shcmd)) begin
+    wait (shells == 1);
+    #(20 * BIT);
+    for (int i = 0; i < shcmd.len(); i++) send(shcmd[i]);
+    send(8'h0a);
+  end
   bit passed = 0, failed = 0, eth_ok = 0, fl_wr_ok = 0, fl_rd_ok = 0, fl_jump = 0;
   realtime t_first = 0;
   reg [7:0] ch;
@@ -194,7 +202,9 @@ module tb;
     if (line.len() > 10 && line.substr(0, 9) == "jumping to") fl_jump = 1;
     if (line == $sformatf("  SD block 0: checksum %08x, signature 55aa", sd_sum0())) sd_sum_seen = 1;
     if (line == "  SD write test: OK") sd_wr_ok = 1;
+    if (line == "  SD host registers: OK, interrupt OK, no card in the slot") sd_nocard = 1;
     if (line == "> ") prompts++;
+    if (line == "sonata:/# ") shells++;          // the flash system's shell (+shell=<command>: typed at its first prompt)
     wait (uart_tx);
   end
   task automatic send(input byte c);
@@ -271,6 +281,10 @@ module tb;
           e_mem = 0;
           #(2 * BIT) send("c");
           wait (prompts == 2);
+          if (s_cd_n) begin        // (+nosd: the monitor is to say so and leave the lines alone)
+            $display("\n@@ sdtest (no card): %s (%0d commands reached the slot)", (sd_nocard && sd.n_cmd == 0 && !sd.rx_on) ? "PASS" : "FAIL", sd.n_cmd);
+            #(2 * BIT) $finish;
+          end
           $display("\n@@ sd: after 'c': %0d commands, %0d blocks read (%0d data blocks on four lines, %0d on one), %0d written",
                    sd.n_cmd, sd.n_rd_blocks, sd.n_wide_rd, sd.n_narrow_rd, sd.n_wr_blocks);
           sd_rep_ok = sd_rep_ok && sd_sum_seen && sd.n_wr_blocks == 0 && sd.n_wr_cmds == 0 && sd.n_narrow_rd == 1 && sd.n_wide_rd == 1;
