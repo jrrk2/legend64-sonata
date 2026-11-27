@@ -29,8 +29,9 @@ debdb=; [ -n "${SSH:-}" ] && [ -x "$deb/usr/sbin/dropbear" ] && debdb=1
 # SD=1: for a kernel built with SD=1 -- cmp, to compare what was written with what is read (mount, umount, dd,
 # md5sum are there already). No mkfs, fsck or fdisk: a card is partitioned and formatted where there is memory
 # for it (e2fsck needs more than this system has; the Debian root has no dosfstools). /etc/motd says how to use it.
-# and the tools for a swap partition and for looking at the card: mkswap, swapon, swapoff, blkid, fdisk
-[ -n "${SD:-}" ] && PROGS="$PROGS usr/bin/cmp usr/sbin/mkswap usr/sbin/swapon usr/sbin/swapoff usr/sbin/blkid usr/sbin/fdisk"
+# and the tools for a swap partition, for looking at the card and for making a filesystem on it: mkswap, swapon,
+# swapoff, blkid, fdisk, mkfs.ext4 (e2fsck does not fit beside them in the 24 MiB: run it from NFS or on another machine)
+[ -n "${SD:-}" ] && PROGS="$PROGS usr/bin/cmp usr/sbin/mkswap usr/sbin/swapon usr/sbin/swapoff usr/sbin/blkid usr/sbin/fdisk usr/sbin/mkfs.ext4"
 root=$here/out/rootfs-sonata; rm -rf "$root"
 mkdir -p "$root"/{usr/bin,usr/sbin,usr/lib/riscv64-linux-gnu,etc,proc,sys,dev,tmp,run,root,mnt,var}
 ln -s usr/bin "$root/bin"; ln -s usr/sbin "$root/sbin"; ln -s usr/lib "$root/lib"
