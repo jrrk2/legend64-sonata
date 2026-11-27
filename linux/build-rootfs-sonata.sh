@@ -16,11 +16,12 @@ PROGS=${PROGS:-usr/bin/bash usr/bin/dash usr/bin/ls usr/bin/cat usr/bin/cp usr/b
   usr/bin/md5sum usr/bin/od usr/bin/dd usr/bin/sync usr/bin/kill usr/bin/id usr/bin/pwd usr/bin/touch usr/bin/chmod}
 # NET=1: what configures an address and pings (iproute2's ip, ping), for a kernel built with NET=1
 [ -n "${NET:-}" ] && PROGS="$PROGS usr/bin/ip usr/bin/ping"
-# SSH=1: Debian's OpenSSH server (sshd and the two programs it runs for each connection), started by init. Root logs
-# in with a key of AUTHKEYS (default: the workstation user's public keys) or with its empty password -- a bench
-# machine, as open as its serial console. Host keys are made once on this machine and kept in out/sonata-hostkeys
-# (not in the repository), so the board is the same host after every rewrite of the flash. Files go by scp/sftp.
-[ -n "${SSH:-}" ] && PROGS="$PROGS usr/sbin/sshd usr/lib/openssh/sshd-session usr/lib/openssh/sshd-auth"
+# SSH=1: an SSH server, started by init: Dropbear (./build-dropbear-sonata.sh first), with Debian's sftp-server so
+# that scp and sftp work. Root logs in with a key of AUTHKEYS (default: this user's public keys and any authkey-*.pub in
+# out/sonata-hostkeys); there are no passwords. The host key is made once on this machine and kept in
+# out/sonata-hostkeys (not in the repository), so the board is the same host after every rewrite of the flash.
+# (Debian's OpenSSH server ran here too, but a login held about 3 MiB of the 8 and was killed for lack of memory.)
+[ -n "${SSH:-}" ] && PROGS="$PROGS usr/lib/openssh/sftp-server"
 root=$here/out/rootfs-sonata; rm -rf "$root"
 mkdir -p "$root"/{usr/bin,usr/sbin,usr/lib/riscv64-linux-gnu,etc,proc,sys,dev,tmp,run,root,mnt,var}
 ln -s usr/bin "$root/bin"; ln -s usr/sbin "$root/sbin"; ln -s usr/lib "$root/lib"
@@ -39,22 +40,21 @@ need() {                                   # a file of the Debian root, and the 
 }
 for p in $PROGS; do need "$p"; done
 rm -f /tmp/.need.$$
-# the benchmarks the VC707 runs, if they are there (BENCH: which; with SSH=1 all three do not fit the 24 MiB)
+# the benchmarks the VC707 runs, if they are there (BENCH: which)
 for b in ${BENCH-coremark dhrystone whetstone}; do [ -e "$deb/home/jonathan/bench/$b" ] && { cp "$deb/home/jonathan/bench/$b" "$root/usr/bin/$b"; for l in $(riscv64-linux-gnu-readelf -d "$root/usr/bin/$b" 2>/dev/null | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'); do need "usr/lib/riscv64-linux-gnu/$l"; done; }; done
 install -m 755 "$here/initramfs/init-sonata-cramfs" "$root/init"
 sed "1s|.*|#!/bin/bash|" "$here/initramfs/fbtest" > "$root/usr/bin/fbtest"; chmod 755 "$root/usr/bin/fbtest"   # (this root has no /bin/sh)
 echo sonata > "$root/etc/hostname"
 printf 'root::0:0:root:/root:/bin/bash\n' > "$root/etc/passwd"; printf 'root:x:0:\nnogroup:x:65534:\n' > "$root/etc/group"
 if [ -n "${SSH:-}" ]; then
-  keys=$here/out/sonata-hostkeys; mkdir -p "$keys" "$root/etc/ssh" "$root/root/.ssh"
-  [ -f "$keys/ssh_host_ed25519_key" ] || ssh-keygen -q -t ed25519 -N "" -C root@sonata -f "$keys/ssh_host_ed25519_key"
-  install -m 600 "$keys/ssh_host_ed25519_key" "$root/etc/ssh/"; install -m 644 "$keys/ssh_host_ed25519_key.pub" "$root/etc/ssh/"
-  cat ${AUTHKEYS:-$HOME/.ssh/id_ed25519.pub $HOME/.ssh/id_rsa.pub} > "$root/root/.ssh/authorized_keys" 2>/dev/null || true
-  chmod 700 "$root/root/.ssh"; chmod 600 "$root/root/.ssh/authorized_keys"
-  printf '%s\n' 'HostKey /etc/ssh/ssh_host_ed25519_key' 'PermitRootLogin yes' 'PasswordAuthentication yes' \
-    'PermitEmptyPasswords yes' 'UsePAM no' 'StrictModes no' 'UseDNS no' 'PidFile none' 'PrintMotd no' \
-    'Subsystem sftp internal-sftp' 'MaxStartups 2' 'MaxSessions 2' > "$root/etc/ssh/sshd_config"
-  printf 'sshd:x:100:65534:sshd:/run/sshd:/usr/sbin/nologin\n' >> "$root/etc/passwd"
+  keys=$here/out/sonata-hostkeys; mkdir -p "$keys" "$root/etc/dropbear" "$root/root/.ssh"
+  [ -f "$keys/dropbear_ed25519_host_key" ] || "$here/out/dropbear/dropbearkey-host" -t ed25519 -f "$keys/dropbear_ed25519_host_key" > /dev/null
+  install -m 600 "$keys/dropbear_ed25519_host_key" "$root/etc/dropbear/"
+  install -m 755 "$here/out/dropbear/dropbearmulti" "$root/usr/sbin/dropbearmulti"
+  ln -s dropbearmulti "$root/usr/sbin/dropbear"; ln -s ../sbin/dropbearmulti "$root/usr/bin/scp"
+  cat ${AUTHKEYS:-$HOME/.ssh/id_ed25519.pub $HOME/.ssh/id_rsa.pub "$keys"/authkey-*.pub} > "$root/root/.ssh/authorized_keys" 2>/dev/null || true
+  chmod 755 "$root/root"; chmod 700 "$root/root/.ssh"; chmod 600 "$root/root/.ssh/authorized_keys"   # (Dropbear looks)
+  echo /bin/bash > "$root/etc/shells"                    # (and wants the login shell listed)
 fi
 printf 'export PATH=/usr/bin:/usr/sbin\nexport HOME=/root TERM=vt100 PS1="sonata:\\w# "\n' > "$root/etc/profile"
 echo "rootfs: $(du -sh "$root" | cut -f1), $(find "$root" -type f | wc -l) files; largest:"; find "$root" -type f -printf '%s %P\n' | sort -rn | head -6
