@@ -21,7 +21,11 @@ PROGS=${PROGS:-usr/bin/bash usr/bin/dash usr/bin/ls usr/bin/cat usr/bin/cp usr/b
 # out/sonata-hostkeys); there are no passwords. The host key is made once on this machine and kept in
 # out/sonata-hostkeys (not in the repository), so the board is the same host after every rewrite of the flash.
 # (Debian's OpenSSH server ran here too, but a login held about 3 MiB of the 8 and was killed for lack of memory.)
-[ -n "${SSH:-}" ] && PROGS="$PROGS usr/lib/openssh/sftp-server"
+# Debian's own dropbear (package dropbear-bin in the Debian root) is used if it is there -- built for this machine's
+# instruction set, with passwords -- else the one build-dropbear-sonata.sh makes (keys only).
+debdb=; [ -n "${SSH:-}" ] && [ -x "$deb/usr/sbin/dropbear" ] && debdb=1
+[ -n "${SSH:-}" ] && PROGS="$PROGS usr/lib/openssh/sftp-server usr/lib/sftp-server"
+[ -n "$debdb" ] && PROGS="$PROGS usr/sbin/dropbear"
 root=$here/out/rootfs-sonata; rm -rf "$root"
 mkdir -p "$root"/{usr/bin,usr/sbin,usr/lib/riscv64-linux-gnu,etc,proc,sys,dev,tmp,run,root,mnt,var}
 ln -s usr/bin "$root/bin"; ln -s usr/sbin "$root/sbin"; ln -s usr/lib "$root/lib"
@@ -50,8 +54,10 @@ if [ -n "${SSH:-}" ]; then
   keys=$here/out/sonata-hostkeys; mkdir -p "$keys" "$root/etc/dropbear" "$root/root/.ssh"
   [ -f "$keys/dropbear_ed25519_host_key" ] || "$here/out/dropbear/dropbearkey-host" -t ed25519 -f "$keys/dropbear_ed25519_host_key" > /dev/null
   install -m 600 "$keys/dropbear_ed25519_host_key" "$root/etc/dropbear/"
-  install -m 755 "$here/out/dropbear/dropbearmulti" "$root/usr/sbin/dropbearmulti"
-  ln -s dropbearmulti "$root/usr/sbin/dropbear"; ln -s ../sbin/dropbearmulti "$root/usr/bin/scp"
+  if [ -z "$debdb" ]; then
+    install -m 755 "$here/out/dropbear/dropbearmulti" "$root/usr/sbin/dropbearmulti"
+    ln -s dropbearmulti "$root/usr/sbin/dropbear"; ln -s ../sbin/dropbearmulti "$root/usr/bin/scp"
+  fi
   cat ${AUTHKEYS:-$HOME/.ssh/id_ed25519.pub $HOME/.ssh/id_rsa.pub "$keys"/authkey-*.pub} > "$root/root/.ssh/authorized_keys" 2>/dev/null || true
   chmod 755 "$root/root"; chmod 700 "$root/root/.ssh"; chmod 600 "$root/root/.ssh/authorized_keys"   # (Dropbear looks)
   echo /bin/bash > "$root/etc/shells"                    # (and wants the login shell listed)

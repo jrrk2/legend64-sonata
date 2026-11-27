@@ -15,14 +15,16 @@ fi
 # the SSH server, if the root has it (SSH=1 when the root was built): Dropbear; logins need pseudo-terminals
 if [ -x /usr/sbin/dropbear ] && [ -e /sys/class/net/eth0 ]; then
   mkdir -p /dev/pts; mount -t devpts devpts /dev/pts
-  /usr/sbin/dropbear -r /etc/dropbear/dropbear_ed25519_host_key -P /run/dropbear.pid && sshd_up=1
+  # -B: root's empty password is accepted (Debian's dropbear; the one built here has keys only and no such option)
+  b=; /usr/sbin/dropbear -h 2>&1 | grep -q "^-B" && b=-B
+  /usr/sbin/dropbear $b -r /etc/dropbear/dropbear_ed25519_host_key -P /run/dropbear.pid && sshd_up=1
 fi
 echo
 echo "=============================================================="
 echo " legend64 on Sonata  -  $(uname -s -r -m)"
 echo " root: $(grep ' / ' /proc/mounts | head -n 1)"
 [ -e /sys/class/net/eth0 ] && echo " net : eth0 $(cat /sys/class/net/eth0/address) $addr"
-[ -n "${sshd_up:-}" ] && echo " ssh : root@${addr%/*} (by key)"
+[ -n "${sshd_up:-}" ] && echo " ssh : root@${addr%/*}"
 echo " mem : $(sed -n 's/^MemTotal: *//p' /proc/meminfo) total, $(sed -n 's/^MemFree: *//p' /proc/meminfo) free"
 echo "=============================================================="
 # The LCD, if this kernel has it (FB=1): with the text console on it (FBCON=1) the kernel's messages are there
