@@ -19,7 +19,7 @@
 #   DTS_DEFS: more -D for the device tree (the simulation and QEMU: -DTIMEBASE_HZ=...)
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-T=/home/jonathan/riscv/tools/root
+T=${TOOLS_ROOT:-/home/jonathan/riscv/tools/root}
 sbi=${OPENSBI:-$here/out/fw_jump-sonata.bin}
 v=fb; args=(-DSONATA_FB); [ -n "${FBCON:-}" ] && { v=fbcon; args+=(-DSONATA_FBCON); }
 if [ -n "${FLASH:-}" ]; then

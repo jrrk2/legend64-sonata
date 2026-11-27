@@ -314,6 +314,7 @@ static void udp_loader(const uint8_t *r, int len) {
   } else if (cmd == 7) {            // the image at the start of memory is n bytes long; address 1: start it, as 'g'
     img_len = n; net_go = addr == 1;
   } else if (cmd == 8 && len > 42 + 24) {   // fetch the named file from the TFTP server: to the flash at `addr`
+                                            // (n bit 2 instead: no file, the whole flash is erased)
     if (fj.state != 1 && !nj.pending) {     // (n bit 0: as the boot image), or (n bit 1) to memory, and start it
       int i = 0;
       for (; i < (int)sizeof nj.name - 1 && 42 + 24 + i < len && h[24 + i]; i++) nj.name[i] = h[24 + i];
@@ -937,6 +938,25 @@ static void net_job(void) {
     ok = tftp_server() && !tftp_get(nj.name, DDR_BASE);
     fj.state = ok ? 2 : 3;
     if (ok) { img_len = tf.got; for (uint64_t t0 = MTIME; MTIME - t0 < (uint64_t)CLOCK_HZ / 2; ) eth_poll(); go_image(); }   // (the host reads the result)
+  } else if (nj.flags & 4) {           // the whole flash erased: as a new board has it (no image is started from it)
+#ifdef SONATA_NO_FLASH_WRITE
+    ok = 0;
+#else
+    ok = sflash_id() == 0xef4019;
+    if (ok) {
+      lcd_job("FLASH ERASE", "32 MiB");
+      puts_("  erasing all 512 blocks of 64 KiB");
+      for (uint32_t a = 0; a < 0x2000000u; a += 0x10000) {
+        sf_wren(); spi_sel(1); sf_addr(0xdc, a); spi_sel(0); sf_wait();
+        fj.done = fj.written = a + 0x10000; fj.total = 0x2000000u;
+        if (!(a & 0xf0000)) { putch('.'); lcd_progress(a, 0x2000000u); }
+        eth_poll();
+      }
+      uint8_t h[16]; sf_read(0, h, 16);
+      for (int i = 0; i < 16; i++) ok &= h[i] == 0xff;
+      lcd_progress(1, 1); lcd_result(ok); putch('\n');
+    } else puts_("  not the flash this was written for: nothing erased\n");
+#endif
   } else {
 #ifdef SONATA_NO_FLASH_WRITE
     ok = 0;

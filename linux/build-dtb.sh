@@ -11,7 +11,7 @@
 # build-initramfs.sh.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-T=/home/jonathan/riscv/tools/root
+T=${TOOLS_ROOT:-/home/jonathan/riscv/tools/root}
 DTC="env LD_LIBRARY_PATH=$T/usr/lib/x86_64-linux-gnu $T/usr/bin/dtc"
 CPP="cpp -nostdinc -undef -x assembler-with-cpp -P"
 TIMEBASE_HZ=${TIMEBASE_HZ:-50000000}

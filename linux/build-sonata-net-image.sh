@@ -9,7 +9,7 @@
 #   BOOTARGS: the kernel command line (default: the device tree's)
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-T=/home/jonathan/riscv/tools/root
+T=${TOOLS_ROOT:-/home/jonathan/riscv/tools/root}
 sbi=${OPENSBI:-$here/out/fw_jump-sonata.bin}
 # NETIP (and NETPING, comma separated): the init script brings eth0 up with that address and pings, by itself
 [ -n "${NETIP:-}" ] && BOOTARGS="${BOOTARGS:-console=ttyS0,115200 earlycon rdinit=/init} netip=$NETIP${NETPING:+ netping=$NETPING}"

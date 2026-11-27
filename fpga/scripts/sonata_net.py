@@ -11,6 +11,7 @@ usage: sonata_net.py [--ip 192.168.1.240] [--tftp-dir /srv/tftp] <step> ...
   flash <file>@<hex>        any file to a flash address (a multiple of 64 KiB, not below 0x200000)
   bootimg <file>            the boot image (OpenSBI and the device tree, as scripts/mkboot.py makes it); write it last
   run <file>                a boot image to memory, and start it (nothing is written)
+  erase                     erase the whole flash, as a new board has it (about two minutes)
   status                    what the monitor says of its last job
 Each file is copied to <tftp-dir>/legend64/ first (unless it is already there) and the monitor fetches it from there,
 64 KiB at a time, each piece erased for, programmed, read back and compared before the next is asked for.
@@ -44,11 +45,13 @@ def need(r, what):
     return r
 
 def job(path, addr, flags, what):
-    name = "legend64/" + os.path.basename(path)
-    dst = os.path.join(tftp_dir, name)
-    if os.path.abspath(path) != os.path.abspath(dst): shutil.copyfile(path, dst)
-    os.chmod(dst, 0o644)
-    size = os.path.getsize(dst)
+    if path is None: name, size = "-", 32 << 20          # (erase: no file)
+    else:
+        name = "legend64/" + os.path.basename(path)
+        dst = os.path.join(tftp_dir, name)
+        if os.path.abspath(path) != os.path.abspath(dst): shutil.copyfile(path, dst)
+        os.chmod(dst, 0o644)
+        size = os.path.getsize(dst)
     need(call(8, addr, name.encode() + b"\0", length=flags), what)
     t0 = time.time()
     while True:
@@ -60,6 +63,7 @@ def job(path, addr, flags, what):
     print()
     if state != 2: sys.exit(f"{what}: FAILED (the serial console says why)")
     dt = time.time() - t0
+    if path is None: print(f"{what}: done in {dt:.0f} s"); return
     print(f"{what}: {os.path.basename(path)}, {size} bytes in {dt:.0f} s ({size / dt / 1024:.0f} KiB/s)" +
           ("" if flags & 2 else ", read back and compared"))
 
@@ -80,6 +84,7 @@ while args:
         job(f, int(at, 16), 0, f"to the flash at {int(at, 16):#x}")
     elif a == "bootimg": job(args.pop(0), 0, 1, "boot image to the flash")
     elif a == "run": job(args.pop(0), 0, 2, "to memory and started")
+    elif a == "erase": job(None, 0, 4, "the whole flash erased")
     elif a == "status":
         state, done, total, _ = struct.unpack("<4I", need(call(6), "status")[:16])
         print(f"last job: {['none', 'running', 'done', 'FAILED'][state]}, {done} bytes")
