@@ -11,7 +11,7 @@
 // Device     : xc7a50t
 // Hierarchy  : disabled
 // LiteX sha1 : 6438a25a0
-// Date       : 2026-11-27 09:04:18
+// Date       : 2026-11-27 18:51:06
 //------------------------------------------------------------------------------
 
 `timescale 1ns / 1ps
@@ -231,7 +231,7 @@ reg           block2mem_dma_pending = 1'd0;
 wire          block2mem_dma_status;
 wire          block2mem_dma_trigger;
 reg           block2mem_done_d = 1'd0;
-reg     [5:0] block2mem_fifo_consume = 6'd0;
+reg     [8:0] block2mem_fifo_consume = 9'd0;
 wire          block2mem_fifo_do_read;
 wire          block2mem_fifo_fifo_in_first;
 wire          block2mem_fifo_fifo_in_last;
@@ -239,10 +239,10 @@ wire    [7:0] block2mem_fifo_fifo_in_payload_data;
 wire          block2mem_fifo_fifo_out_first;
 wire          block2mem_fifo_fifo_out_last;
 wire    [7:0] block2mem_fifo_fifo_out_payload_data;
-reg     [6:0] block2mem_fifo_level0 = 7'd0;
-wire    [6:0] block2mem_fifo_level1;
-reg     [5:0] block2mem_fifo_produce = 6'd0;
-wire    [5:0] block2mem_fifo_rdport_adr;
+reg     [9:0] block2mem_fifo_level0 = 10'd0;
+wire    [9:0] block2mem_fifo_level1;
+reg     [8:0] block2mem_fifo_produce = 9'd0;
+wire    [8:0] block2mem_fifo_rdport_adr;
 wire    [9:0] block2mem_fifo_rdport_dat_r;
 wire          block2mem_fifo_rdport_re;
 wire          block2mem_fifo_re;
@@ -264,7 +264,7 @@ wire          block2mem_fifo_syncfifo_re;
 wire          block2mem_fifo_syncfifo_readable;
 wire          block2mem_fifo_syncfifo_we;
 wire          block2mem_fifo_syncfifo_writable;
-reg     [5:0] block2mem_fifo_wrport_adr = 6'd0;
+reg     [8:0] block2mem_fifo_wrport_adr = 9'd0;
 wire    [9:0] block2mem_fifo_wrport_dat_w;
 wire          block2mem_fifo_wrport_we;
 reg           block2mem_irq = 1'd0;
@@ -1296,7 +1296,7 @@ wire          mem2block_dma_source_source_valid;
 wire          mem2block_dma_status;
 wire          mem2block_dma_trigger;
 reg           mem2block_done_d = 1'd0;
-reg     [5:0] mem2block_fifo_consume = 6'd0;
+reg     [8:0] mem2block_fifo_consume = 9'd0;
 wire          mem2block_fifo_do_read;
 wire          mem2block_fifo_fifo_in_first;
 wire          mem2block_fifo_fifo_in_last;
@@ -1304,10 +1304,10 @@ wire    [7:0] mem2block_fifo_fifo_in_payload_data;
 wire          mem2block_fifo_fifo_out_first;
 wire          mem2block_fifo_fifo_out_last;
 wire    [7:0] mem2block_fifo_fifo_out_payload_data;
-reg     [6:0] mem2block_fifo_level0 = 7'd0;
-wire    [6:0] mem2block_fifo_level1;
-reg     [5:0] mem2block_fifo_produce = 6'd0;
-wire    [5:0] mem2block_fifo_rdport_adr;
+reg     [9:0] mem2block_fifo_level0 = 10'd0;
+wire    [9:0] mem2block_fifo_level1;
+reg     [8:0] mem2block_fifo_produce = 9'd0;
+wire    [8:0] mem2block_fifo_rdport_adr;
 wire    [9:0] mem2block_fifo_rdport_dat_r;
 wire          mem2block_fifo_rdport_re;
 wire          mem2block_fifo_re;
@@ -1329,7 +1329,7 @@ wire          mem2block_fifo_syncfifo_re;
 wire          mem2block_fifo_syncfifo_readable;
 wire          mem2block_fifo_syncfifo_we;
 wire          mem2block_fifo_syncfifo_writable;
-reg     [5:0] mem2block_fifo_wrport_adr = 6'd0;
+reg     [8:0] mem2block_fifo_wrport_adr = 9'd0;
 wire    [9:0] mem2block_fifo_wrport_dat_w;
 wire          mem2block_fifo_wrport_we;
 reg           mem2block_irq = 1'd0;
@@ -5152,7 +5152,7 @@ assign block2mem_fifo_re = block2mem_fifo_source_ready;
 assign block2mem_fifo_syncfifo_re = (block2mem_fifo_syncfifo_readable & ((~block2mem_fifo_readable) | block2mem_fifo_re));
 assign block2mem_fifo_level1 = (block2mem_fifo_level0 + block2mem_fifo_readable);
 always @(*) begin
-    block2mem_fifo_wrport_adr = 6'd0;
+    block2mem_fifo_wrport_adr = 9'd0;
     if (block2mem_fifo_replace) begin
         block2mem_fifo_wrport_adr = (block2mem_fifo_produce - 1'd1);
     end else begin
@@ -5165,7 +5165,7 @@ assign block2mem_fifo_do_read = (block2mem_fifo_syncfifo_readable & block2mem_fi
 assign block2mem_fifo_rdport_adr = block2mem_fifo_consume;
 assign block2mem_fifo_syncfifo_dout = block2mem_fifo_rdport_dat_r;
 assign block2mem_fifo_rdport_re = block2mem_fifo_do_read;
-assign block2mem_fifo_syncfifo_writable = (block2mem_fifo_level0 != 7'd64);
+assign block2mem_fifo_syncfifo_writable = (block2mem_fifo_level0 != 10'h200);
 assign block2mem_fifo_syncfifo_readable = (block2mem_fifo_level0 != 1'd0);
 assign block2mem_source_source_valid = block2mem_converter_source_valid;
 assign block2mem_converter_source_ready = block2mem_source_source_ready;
@@ -5603,7 +5603,7 @@ assign mem2block_fifo_re = mem2block_fifo_source_ready;
 assign mem2block_fifo_syncfifo_re = (mem2block_fifo_syncfifo_readable & ((~mem2block_fifo_readable) | mem2block_fifo_re));
 assign mem2block_fifo_level1 = (mem2block_fifo_level0 + mem2block_fifo_readable);
 always @(*) begin
-    mem2block_fifo_wrport_adr = 6'd0;
+    mem2block_fifo_wrport_adr = 9'd0;
     if (mem2block_fifo_replace) begin
         mem2block_fifo_wrport_adr = (mem2block_fifo_produce - 1'd1);
     end else begin
@@ -5616,7 +5616,7 @@ assign mem2block_fifo_do_read = (mem2block_fifo_syncfifo_readable & mem2block_fi
 assign mem2block_fifo_rdport_adr = mem2block_fifo_consume;
 assign mem2block_fifo_syncfifo_dout = mem2block_fifo_rdport_dat_r;
 assign mem2block_fifo_rdport_re = mem2block_fifo_do_read;
-assign mem2block_fifo_syncfifo_writable = (mem2block_fifo_level0 != 7'd64);
+assign mem2block_fifo_syncfifo_writable = (mem2block_fifo_level0 != 10'h200);
 assign mem2block_fifo_syncfifo_readable = (mem2block_fifo_level0 != 1'd0);
 assign eventmanager_card_detect0 = card_detect_status1;
 assign eventmanager_card_detect1 = card_detect_pending;
@@ -7363,9 +7363,9 @@ always @(posedge sys_clk) begin
         core_done_d <= 1'd0;
         block2mem_irq <= 1'd0;
         block2mem_fifo_readable <= 1'd0;
-        block2mem_fifo_level0 <= 7'd0;
-        block2mem_fifo_produce <= 6'd0;
-        block2mem_fifo_consume <= 6'd0;
+        block2mem_fifo_level0 <= 10'd0;
+        block2mem_fifo_produce <= 9'd0;
+        block2mem_fifo_consume <= 9'd0;
         block2mem_converter_demux <= 2'd0;
         block2mem_converter_strobe_all <= 1'd0;
         block2mem_wishbonedmawriter_offset1 <= 30'd0;
@@ -7400,9 +7400,9 @@ always @(posedge sys_clk) begin
         mem2block_dma_error_wr_stb <= 1'd0;
         mem2block_converter_converter_mux <= 2'd0;
         mem2block_fifo_readable <= 1'd0;
-        mem2block_fifo_level0 <= 7'd0;
-        mem2block_fifo_produce <= 6'd0;
-        mem2block_fifo_consume <= 6'd0;
+        mem2block_fifo_level0 <= 10'd0;
+        mem2block_fifo_produce <= 9'd0;
+        mem2block_fifo_consume <= 9'd0;
         mem2block_done_d <= 1'd0;
         card_detect_pending <= 1'd0;
         block2mem_dma_pending <= 1'd0;
@@ -7451,11 +7451,11 @@ assign core_syncfifo_rdport_dat_r = storage[core_syncfifo_rdport_adr];
 
 
 //------------------------------------------------------------------------------
-// Memory storage_1: 64-words x 10-bit
+// Memory storage_1: 512-words x 10-bit
 //------------------------------------------------------------------------------
 // Port 0 | Read: ----  | Write: Sync | Mode: Read-First 
 // Port 1 | Read: Sync  | Write: ---- | 
-reg [9:0] storage_1[0:63];
+reg [9:0] storage_1[0:511];
 reg [9:0] storage_1_dat1;
 always @(posedge sys_clk) begin
 	if (block2mem_fifo_wrport_we)
@@ -7485,11 +7485,11 @@ assign mem2block_dma_fifo_rdport_dat_r = storage_2[mem2block_dma_fifo_rdport_adr
 
 
 //------------------------------------------------------------------------------
-// Memory storage_3: 64-words x 10-bit
+// Memory storage_3: 512-words x 10-bit
 //------------------------------------------------------------------------------
 // Port 0 | Read: ----  | Write: Sync | Mode: Read-First 
 // Port 1 | Read: Sync  | Write: ---- | 
-reg [9:0] storage_3[0:63];
+reg [9:0] storage_3[0:511];
 reg [9:0] storage_3_dat1;
 always @(posedge sys_clk) begin
 	if (mem2block_fifo_wrport_we)
@@ -7506,5 +7506,5 @@ assign mem2block_fifo_rdport_dat_r = storage_3_dat1;
 endmodule
 
 // -----------------------------------------------------------------------------
-//  Auto-Generated by LiteX on 2026-11-27 09:04:18.
+//  Auto-Generated by LiteX on 2026-11-27 18:51:06.
 //------------------------------------------------------------------------------

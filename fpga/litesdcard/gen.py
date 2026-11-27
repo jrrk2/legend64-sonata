@@ -121,7 +121,7 @@ class LiteSDCardCore(SoCMini):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--clk-freq",   default="50e6")
-    ap.add_argument("--fifo-depth", default=64, type=int)
+    ap.add_argument("--fifo-depth", default=512, type=int)   # with 64 (as before 2026-11-27) long writes failed on the board (cmd 25 errors, card stuck busy)
     ap.add_argument("--output-dir", default="build")
     a = ap.parse_args()
     platform = XilinxPlatform(device="xc7a50t", io=_io)

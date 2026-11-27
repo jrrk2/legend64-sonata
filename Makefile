@@ -20,10 +20,10 @@ LINUX_MAIN  ?= $(CURDIR)/linux
 DEBROOT     ?= /srv/nfs/fable64
 # the build: name and identifier of the bitstream, and the HyperRAM settings that this board runs with
 SONATA_NAME ?= sonata50
-SONATA_ID   ?= 50a75d03
+SONATA_ID   ?= 50a75d04
 SONATA_ARGS ?= 50 32 16 98.4375 3 8FE7 $(SONATA_ID) 11
 SONATA_BAUD ?= 1000000
-# the SD card's clock: the hardware can make 25 MHz, but on the board writes fail there (reads do not); at 12.5 MHz both work
+# the SD card's clock: the hardware can make 25 MHz; 12.5 MHz is what has been tested on the board (287 MB written and verified)
 SONATA_SD_HZ ?= 12500000
 # the board: the machine its JTAG is on ("local" for this one), its address, where the TFTP server's files are
 SONATA_HOST ?= 192.168.1.106
