@@ -1140,6 +1140,7 @@ static void lcd_screen(void) {
   for (int y = 0; y < LCD_H; y++)
     for (int i = 0; i < 2; i++) { REG8(LCD_FB + 2 * y * LCD_W + i) = 0xff; REG8(LCD_FB + 2 * (y * LCD_W + LCD_W - 1) + i) = 0xff; }
 }
+#include "sdcard.h"                // the microSD slot: 'c' (and, in the simulation's monitor, 'C')
 #endif
 
 int main(void) {
@@ -1242,6 +1243,10 @@ int main(void) {
       putch('\n'); loader_seen = 0;
       if (tftp_server() && !tftp_get("legend64/sonata-boot.img", DDR_BASE)) { img_len = tf.got; go_image(); }
     }
+    else if (c == 'c') { putch('\n'); sd_report(); }                       // the microSD slot: reads only
+#ifdef SD_WRITE_TEST
+    else if (c == 'C') { putch('\n'); sd_write_test(); }
+#endif
     else if (c == 'l') { putch('\n'); lcd_ok = lcd_check(); lcd_screen(); LCD_REG = 0; status(); }   // the LCD's picture again
     else if (c == 'P') { putch('\n'); LCD_REG ^= 2; status(); }                                    // the hardware's test pattern, on and off
 #ifndef SONATA_NO_FLASH_WRITE           /* a monitor for trying things on a board whose flash must stay as it is */

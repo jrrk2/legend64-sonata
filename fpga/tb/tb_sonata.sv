@@ -51,8 +51,48 @@ module tb;
       .hr_dq_o(h_dq_o), .hr_dq_t(h_dq_t), .hr_dq_i(i_dq),
       .hr_rwds_o(h_rwds_o), .hr_rwds_t(h_rwds_t), .hr_rwds_i(i_rwds),
       .spi_sck(f_sck), .spi_cs_n(f_cs_n), .spi_dq_o(f_dq_o), .spi_dq_oe(f_dq_oe), .spi_dq_i(f_dq_i),
-      .eth_sck(e_sck), .eth_cs_n(e_cs_n), .eth_mosi(e_mosi), .eth_miso(e_miso), .eth_rst_n(e_rst_n), .eth_int_n(e_int_n)
+      .eth_sck(e_sck), .eth_cs_n(e_cs_n), .eth_mosi(e_mosi), .eth_miso(e_miso), .eth_rst_n(e_rst_n), .eth_int_n(e_int_n),
+      .sd_clk(s_clk), .sd_cmd_o(s_cmd_o), .sd_cmd_oe(s_cmd_oe), .sd_cmd_i(s_cmd),
+      .sd_dat_o(s_dat_o), .sd_dat_oe(s_dat_oe), .sd_dat_i(s_dat), .sd_cd_n(s_cd_n)
   );
+
+  // ---------------------------------------------------------------- the SD card
+  // The card model (sd_model.sv) on the host's lines, each line the host's while it drives, else the card's,
+  // else pulled up. +sdimg=<file> is the card's contents (else block b is filled with sd_fill(b, i), block 0
+  // ending 55 aa); +sdout=<file> writes them out at the end; +nosd: the slot is empty.
+  // +sdtest: the monitor's 'c' (registers, interrupt, initialisation, the SCR on one data line, block 0 on four,
+  // by DMA: its checksum is compared with the card's) and 'C' (blocks 100 and 200..203 written from memory and
+  // read back, compared here with what the card now holds), with no CRC error or unknown command at the card.
+  parameter int unsigned SD_BLOCKS = 32768;
+  wire       s_clk, s_cmd_o, s_cmd_oe, s_dat_oe, c_cmd_o, c_cmd_oe;
+  wire [3:0] s_dat_o, c_dat_o, c_dat_oe;
+  wire       s_cmd = s_cmd_oe ? s_cmd_o : c_cmd_oe ? c_cmd_o : 1'b1;
+  wire [3:0] s_dat;
+  for (genvar gi = 0; gi < 4; gi++) begin : g_sdat
+    assign s_dat[gi] = s_dat_oe ? s_dat_o[gi] : c_dat_oe[gi] ? c_dat_o[gi] : 1'b1;
+  end
+  bit        s_cd_n = 0, sd_rep_ok = 0, sd_wr_ok = 0, sd_sum_seen = 0;
+  int        e_mem = 0, sd_both = 0;              // clocks in which host and card both drove a line
+  always @(posedge s_clk) if ((s_cmd_oe && c_cmd_oe) || (s_dat_oe && c_dat_oe != 0)) sd_both++;
+  sd_model #(.BLOCKS(SD_BLOCKS)) sd (.clk(s_clk), .cmd_i(s_cmd), .cmd_o(c_cmd_o), .cmd_oe(c_cmd_oe),
+                                     .dat_i(s_dat), .dat_o(c_dat_o), .dat_oe(c_dat_oe));
+  function automatic logic [7:0] sd_fill(input int b, input int i); return 8'((i * 5 + b * 29 + 1) ^ (i >> 2)); endfunction
+  function automatic logic [7:0] sd_pat(input int b, input int i); return 8'((i * 7 + b * 13 + 5) ^ (i >> 3)); endfunction
+  string sdfile;
+  initial begin
+    s_cd_n = $test$plusargs("nosd");
+    #1;
+    if ($value$plusargs("sdimg=%s", sdfile)) $display("@@ sd: %0d bytes of %s", sd.load(sdfile), sdfile);
+    else begin
+      for (int b = 0; b < 1024; b++) for (int i = 0; i < 512; i++) sd.mem[b * 512 + i] = sd_fill(b, i);
+      sd.mem[510] = 8'h55; sd.mem[511] = 8'haa;
+    end
+  end
+  function automatic logic [31:0] sd_sum0();
+    logic [31:0] x = 0;
+    for (int i = 0; i < 512; i++) x = x * 31 + 32'(sd.mem[i]);
+    return x;
+  endfunction
 
   // the Ethernet controller's SPI side; with +ethtest the monitor's 'e' is sent after the prompt and its answer awaited
   ksz8851_model eth (.rst_n(e_rst_n), .cs_n(e_cs_n), .sck(e_sck), .mosi(e_mosi), .miso(e_miso), .int_n(e_int_n));
@@ -147,6 +187,9 @@ module tb;
     if (line == "SELF-TEST FAILED") failed = 1;
     if (line == "  Ethernet controller: OK") eth_ok = 1;
     if (line == "  LCD frame buffer: OK") lcd_fb_ok = 1;
+    if (line == "  SD host registers: OK, interrupt OK, a card is in the slot") sd_rep_ok = 1;
+    if (line == $sformatf("  SD block 0: checksum %08x, signature 55aa", sd_sum0())) sd_sum_seen = 1;
+    if (line == "  SD write test: OK") sd_wr_ok = 1;
     if (line == "> ") prompts++;
     wait (uart_tx);
   end
@@ -217,6 +260,28 @@ module tb;
                    e_pat, lcd.frames, dut.u_lcdfb.frames);
           $finish;
         end
+        if ($test$plusargs("sdtest")) begin      // +sdtest: see the SD card above
+          e_mem = 0;
+          #(2 * BIT) send("c");
+          wait (prompts == 2);
+          $display("\n@@ sd: after 'c': %0d commands, %0d blocks read (%0d data blocks on four lines, %0d on one), %0d written",
+                   sd.n_cmd, sd.n_rd_blocks, sd.n_wide_rd, sd.n_narrow_rd, sd.n_wr_blocks);
+          sd_rep_ok = sd_rep_ok && sd_sum_seen && sd.n_wr_blocks == 0 && sd.n_wr_cmds == 0 && sd.n_narrow_rd == 1 && sd.n_wide_rd == 1;
+          sd_sum_seen = 0;
+          #(2 * BIT) send("C");
+          wait (prompts == 3);
+          for (int i = 0; i < 512; i++) if (sd.mem[100 * 512 + i] !== sd_pat(100, i)) e_mem++;
+          for (int b = 200; b < 204; b++) for (int i = 0; i < 512; i++) if (sd.mem[b * 512 + i] !== sd_pat(b, i)) e_mem++;
+          for (int b = 99; b < 205; b += (b == 99 ? 2 : b == 101 ? 98 : b == 199 ? 5 : 1))     // the neighbours: 99, 101, 199, 204
+            for (int i = 0; i < 512; i++) if (sd.mem[b * 512 + i] !== sd_fill(b, i)) e_mem++;
+          $display("\n@@ sdtest: %s (report %s, write test %s, %0d bytes of the card differ from what was written; card: %0d commands, %0d with a bad CRC, %0d unknown, %0d out of range, %0d data blocks with a bad CRC, %0d blocks read, %0d written, %0d CMD12; lines driven by both for %0d clocks; cache coherence checked by the monitor)",
+                   (sd_rep_ok && sd_wr_ok && sd_sum_seen && e_mem == 0 && sd.n_cmd_crc == 0 && sd.n_unknown == 0 && sd.n_range == 0 && sd.n_dat_crc == 0
+                    && sd.n_wr_blocks == 5 && sd_both == 0) ? "PASS" : "FAIL",
+                   sd_rep_ok ? "OK" : "FAILED", sd_wr_ok ? "OK" : "FAILED", e_mem, sd.n_cmd, sd.n_cmd_crc, sd.n_unknown, sd.n_range, sd.n_dat_crc,
+                   sd.n_rd_blocks, sd.n_wr_blocks, sd.n_stop, sd_both);
+          if ($value$plusargs("sdout=%s", sdfile)) sd.save(sdfile);
+          #(2 * BIT) $finish;
+        end
         if ($test$plusargs("ethtest")) begin     // +ethtest: the monitor's check of the Ethernet controller
           #(2 * BIT) send("e");
           wait (prompts == 2);
@@ -243,6 +308,9 @@ module tb;
       $display("@@ LCD: %0d frames, model errors %0d, backlight %0d", lcd.frames, lcd.bad, l_bl);
       if ($value$plusargs("lcdppm=%s", lcdfile)) lcd.ppm(lcdfile);
     end
+    $display("@@ SD card: %0d commands (%0d bad CRC, %0d unknown), %0d blocks read, %0d written (%0d bad CRC), %0d CMD23, %0d CMD12",
+             sd.n_cmd, sd.n_cmd_crc, sd.n_unknown, sd.n_rd_blocks, sd.n_wr_blocks, sd.n_dat_crc, sd.n_cmd23, sd.n_stop);
+    if ($value$plusargs("sdout=%s", sdfile)) sd.save(sdfile);
     $display("@@ cache: %0d line reads (%0d cycles, longest %0d), %0d line writes (%0d cycles, longest %0d)",
              dut.u_soc.st_rd_n, dut.u_soc.st_rd_cyc, dut.u_soc.st_rd_max, dut.u_soc.st_wr_n, dut.u_soc.st_wr_cyc, dut.u_soc.st_wr_max);
     $finish;

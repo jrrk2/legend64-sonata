@@ -45,16 +45,16 @@ $(OUT)/boot_quick.hex: crt0.S monitor.c ../../sw/common/libmin.c link.ld
 SONATA_SIM_DENSE ?= (256UL << 10)
 # SONATA_DEFS=-DSONATA_NO_FLASH_WRITE: the board monitor without the commands that write the serial flash (W, K, A)
 SONATA_DEFS ?=
-$(OUT)/boot_sonata.hex: crt0.S monitor.c ../../sw/common/libmin.c link.ld
+$(OUT)/boot_sonata.hex: crt0.S monitor.c sdcard.h ../../sw/common/libmin.c link.ld
 	@mkdir -p $(OUT)
 	$(P)gcc $(CFLAGS) -DSONATA $(SONATA_DEFS) -T link.ld -Wl,--no-warn-rwx-segments -Wl,--gc-sections -o $(OUT)/boot_sonata.elf crt0.S monitor.c ../../sw/common/libmin.c
 	$(P)objcopy -O binary $(OUT)/boot_sonata.elf $(OUT)/boot_sonata.bin
 	python3 ../../sw/common/bin2hex.py $(OUT)/boot_sonata.bin $@ 8
 	$(P)objdump -d $(OUT)/boot_sonata.elf > $(OUT)/boot_sonata.dis
 	@$(P)size $(OUT)/boot_sonata.elf
-$(OUT)/boot_sonata_sim.hex: crt0.S monitor.c ../../sw/common/libmin.c link.ld
+$(OUT)/boot_sonata_sim.hex: crt0.S monitor.c sdcard.h ../../sw/common/libmin.c link.ld
 	@mkdir -p $(OUT)
-	$(P)gcc $(CFLAGS) -DSONATA '-DMEMTEST_DENSE=$(SONATA_SIM_DENSE)' -DETH_RESET_MS=1 -DNET_LINK_MS=60 -T link.ld -Wl,--no-warn-rwx-segments -Wl,--gc-sections -o $(OUT)/boot_sonata_sim.elf crt0.S monitor.c ../../sw/common/libmin.c
+	$(P)gcc $(CFLAGS) -DSONATA '-DMEMTEST_DENSE=$(SONATA_SIM_DENSE)' -DETH_RESET_MS=1 -DNET_LINK_MS=60 -DSD_WRITE_TEST -T link.ld -Wl,--no-warn-rwx-segments -Wl,--gc-sections -o $(OUT)/boot_sonata_sim.elf crt0.S monitor.c ../../sw/common/libmin.c
 	$(P)objcopy -O binary $(OUT)/boot_sonata_sim.elf $(OUT)/boot_sonata_sim.bin
 	python3 ../../sw/common/bin2hex.py $(OUT)/boot_sonata_sim.bin $@ 8
 sonata: $(OUT)/boot_sonata.hex $(OUT)/boot_sonata_sim.hex
@@ -74,3 +74,11 @@ $(OUT)/ethtest.bin: ethtest.c ethtest.ld ../../sw/common/libmin.c
 	@mkdir -p $(OUT)
 	$(P)gcc -march=rv64gc -mabi=lp64d -mcmodel=medany -O2 -static -nostdlib -nostartfiles -ffreestanding -Wall $(ETHTEST_DEFS) -T ethtest.ld -Wl,--no-warn-rwx-segments -o $(OUT)/ethtest.elf ethtest.c ../../sw/common/libmin.c
 	$(P)objcopy -O binary $(OUT)/ethtest.elf $@
+
+# The Sonata monitor without the power-on tests (which write the memory) and waits, for a simulation that finds
+# its image already in the HyperRAM (tb_sonata +hrload=... +go, -GBOOT_HEX=...): a Linux boot on the RTL.
+$(OUT)/boot_sonata_quick.hex: crt0.S monitor.c sdcard.h ../../sw/common/libmin.c link.ld
+	@mkdir -p $(OUT)
+	$(P)gcc $(CFLAGS) -DSONATA -DQUICK -DETH_RESET_MS=1 -DNET_LINK_MS=1 -T link.ld -Wl,--no-warn-rwx-segments -Wl,--gc-sections -o $(OUT)/boot_sonata_quick.elf crt0.S monitor.c ../../sw/common/libmin.c
+	$(P)objcopy -O binary $(OUT)/boot_sonata_quick.elf $(OUT)/boot_sonata_quick.bin
+	python3 ../../sw/common/bin2hex.py $(OUT)/boot_sonata_quick.bin $@ 8
