@@ -33,12 +33,23 @@
 		stdout-path = "serial0:115200n8";
 	};
 
-#ifdef SONATA_NET
-	/* the system clock, for the SPI host's divider (the monitor does not correct this one: 50 MHz builds) */
+#if defined(SONATA_NET) || defined(SONATA_SD)
+	/* the system clock, for the SPI host's and the SD host's dividers (the monitor does not correct this one: 50 MHz builds) */
 	sys_clk: clock-50000000 {
 		compatible = "fixed-clock";
 		#clock-cells = <0>;
 		clock-frequency = <TIMEBASE_HZ>;
+	};
+
+#endif
+#ifdef SONATA_SD
+	/* the microSD slot's supply: the board's 3.3 V, always on (the driver would assume as much, with a warning) */
+	vreg_mmc: regulator-mmc {
+		compatible = "regulator-fixed";
+		regulator-name = "vreg_mmc";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		regulator-always-on;
 	};
 
 #endif
@@ -151,6 +162,34 @@
 			height = <128>;
 			stride = <320>;
 			format = "r5g6b5";
+		};
+
+#endif
+#ifdef SONATA_SD
+		/*
+		 * The microSD slot: LiteX's SD host (LiteSDCard; fpga/rtl/legend_sd.sv, registers as fpga/litesdcard/csr.csv),
+		 * mainline's litex_mmc driver. Four data lines, the card's clock 25 MHz at most; the data goes by DMA
+		 * through the processor's cache. Interrupt: PLIC source 4. The core's LiteX SoC controller (reset,
+		 * scratch) is at 0x4000f000; it is given no node -- its driver's only use here would be to stop the
+		 * boot if the scratch register read wrong, and to take the restart.
+		 * A kernel given this node must only be started on a bitstream that has the SD host.
+		 */
+		mmc0: mmc@4000f800 {
+			compatible = "litex,mmc";
+			reg = <0x0 0x4000f800 0x0 0x1c>,
+			      <0x0 0x4000f81c 0x0 0x2c>,
+			      <0x0 0x4000f848 0x0 0x20>,
+			      <0x0 0x4000f868 0x0 0x20>,
+			      <0x0 0x4000f888 0x0 0x0c>;
+			reg-names = "phy", "core", "reader", "writer", "irq";
+			clocks = <&sys_clk>;
+			vmmc-supply = <&vreg_mmc>;
+			bus-width = <4>;
+#ifdef SONATA_SD_HZ	/* a lower limit for the card's clock than the 25 MHz the hardware can make (12500000: the driver goes no lower) */
+			max-frequency = <SONATA_SD_HZ>;
+#endif
+			interrupt-parent = <&plic>;
+			interrupts = <4>;
 		};
 
 #endif

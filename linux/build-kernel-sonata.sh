@@ -29,6 +29,12 @@ n=${NET:+-net}
 fb=${FB:+-fb}; [ -n "${FBCON:-}" ] && fb=-fbcon
 # NFS=1 (with NET=1): the NFS client, version 3 (kernel/sonata-nfs.fragment); results and build directory carry -nfs
 nf=${NFS:+-nfs}
+# SD=1: the microSD slot (kernel/sonata-sd.fragment: LiteX's SD host, mmcblk0) with the filesystems SDFS names
+# (default "ext4 vfat": kernel/sonata-sd-ext4.fragment, kernel/sonata-sd-vfat.fragment; SDFS=none: neither).
+# Results and build directory carry -sd, and the filesystems when they are not the default; nothing is patched
+sd=${SD:+-sd}; sdfs=${SDFS-ext4 vfat}; [ "$sdfs" = none ] && sdfs=
+[ -n "$sd" ] && [ "$sdfs" != "ext4 vfat" ] && sd=$sd$(printf -- '-%s' ${sdfs:-nofs})
+fb=$fb$sd
 src=$main/kernel/src/linux-$KVER; build=$here/kernel/build-sonata$x$n$fb$nf
 patches=(); [ -n "$x" ] && patches+=("$here/kernel/patches/sonata-xip.patch"); [ -n "$n" ] && patches+=("$here/kernel/patches/sonata-net.patch")
 if [ ${#patches[@]} -gt 0 ]; then
@@ -74,8 +80,12 @@ if [ "${ROOT:-}" = cramfs ]; then
     cat "$here/kernel/sonata-cramfs.fragment" >> "$build/fragment"
 fi
 [ -n "$n" ] && cat "$here/kernel/sonata-net.fragment" >> "$build/fragment"
-[ -n "$fb" ] && cat "$here/kernel/sonata-fb.fragment" >> "$build/fragment"
-[ "$fb" = -fbcon ] && cat "$here/kernel/sonata-fbcon.fragment" >> "$build/fragment"
+[ -n "${FB:-}${FBCON:-}" ] && cat "$here/kernel/sonata-fb.fragment" >> "$build/fragment"
+[ -n "${FBCON:-}" ] && cat "$here/kernel/sonata-fbcon.fragment" >> "$build/fragment"
+if [ -n "$sd" ]; then
+    cat "$here/kernel/sonata-sd.fragment" >> "$build/fragment"
+    for f in $sdfs; do cat "$here/kernel/sonata-sd-$f.fragment" >> "$build/fragment"; done
+fi
 [ -n "$nf" ] && cat "$here/kernel/sonata-nfs.fragment" >> "$build/fragment"
 # The kernel in place with the network in it does not link with this binutils (2.46) as it is: "relocation truncated
 # to fit: R_RISCV_RVC_JUMP" -- a tail call the linker had shortened to a two-byte jump ends up out of its reach.

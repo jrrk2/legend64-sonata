@@ -1,0 +1,4 @@
+The microSD card is /dev/mmcblk0 (partitions mmcblk0p1 ...); nothing mounts it or writes it unasked.
+  cat /proc/partitions                          the card and its partitions
+  mount -t vfat -o ro /dev/mmcblk0p1 /mnt       a FAT partition, read only  (ext4: -t ext4 -o ro)
+  ls -l /mnt; md5sum /mnt/<file>; umount /mnt

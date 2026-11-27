@@ -73,6 +73,19 @@ module legend64_soc #(
     input  logic [7:0]   dip,
     input  logic [4:0]   btn,
     input  logic         ext_irq,      // a board's own interrupt source (PLIC source 3), level, synchronous to clk
+    input  logic         ext_irq2 = 1'b0,   // a second one (PLIC source 4)
+    // A board's own DMA master on the cache's device port (see legend_cache), which it shares with the Ethernet
+    // MAC here (the MAC first; on a board that does not use the MAC it never asks): a doubleword of main memory
+    // at x_addr (the offset from 0x8000_0000; bits 2:0 ignored) with byte enables. x_gnt in the cycle the
+    // request is taken; a read's data with x_rvalid, a cycle or more later, and no other read before it.
+    input  logic         x_req = 1'b0,
+    input  logic         x_we = 1'b0,
+    input  logic [29:0]  x_addr = '0,
+    input  logic [63:0]  x_wdata = '0,
+    input  logic [7:0]   x_be = '0,
+    output logic         x_gnt,
+    output logic         x_rvalid,
+    output logic [63:0]  x_rdata,
 
     // Ethernet MAC byte streams, on the MAC's clock
     input  logic         mac_clk,      // the MAC's receive side
@@ -176,13 +189,32 @@ module legend64_soc #(
   logic [31:0] st_rd_n, st_rd_cyc, st_wr_n, st_wr_cyc;
   logic [15:0] st_rd_max, st_wr_max;
   logic [CA-7:0] c_mem_addr;
+  // the cache's device port: the Ethernet MAC (e_*) or the board's DMA master (x_*); a read's answer goes to
+  // the one that asked
+  logic        ce_req, ce_we, ce_gnt, ce_rvalid, ce_rd_x;
+  logic [29:0] ce_addr;
+  logic [63:0] ce_wdata, ce_rdata;
+  logic [7:0]  ce_be;
+  assign ce_req   = e_req || x_req;
+  assign ce_we    = e_req ? e_we    : x_we;
+  assign ce_addr  = e_req ? e_addr  : x_addr;
+  assign ce_wdata = e_req ? e_wdata : x_wdata;
+  assign ce_be    = e_req ? e_be    : x_be;
+  assign e_gnt    = ce_gnt && e_req;
+  assign x_gnt    = ce_gnt && !e_req;
+  assign e_rvalid = ce_rvalid && !ce_rd_x;
+  assign x_rvalid = ce_rvalid && ce_rd_x;
+  assign e_rdata  = ce_rdata;
+  assign x_rdata  = ce_rdata;
+  always_ff @(posedge clk) if (ce_req && ce_gnt && !ce_we) ce_rd_x <= !e_req;
   assign mem_addr = 24'(c_mem_addr);
   legend_cache #(.LINES_LOG2(CACHE_LINES_LOG2), .ADDR_BITS(CA), .MEM_SYNC(MEM_SYNC)) u_cache (
       .clk, .rst(!core_rst_n),
       .i_req(i_req && i_ddr), .i_addr(i_caddr), .i_gnt(c_i_gnt), .i_rvalid(c_i_rvalid), .i_rdata(c_i_rdata),
       .d_req(dmem_req && d_ddr), .d_we(dmem_we), .d_addr(d_caddr), .d_wdata(dmem_wdata), .d_be(dmem_be),
       .d_gnt(c_d_gnt), .d_rvalid(c_d_rvalid), .d_rdata(c_d_rdata),
-      .e_req, .e_we, .e_addr(CA'(e_addr[MEM_ADDR_BITS-1:0])), .e_wdata, .e_be, .e_gnt, .e_rvalid, .e_rdata,
+      .e_req(ce_req), .e_we(ce_we), .e_addr(CA'(ce_addr[MEM_ADDR_BITS-1:0])), .e_wdata(ce_wdata), .e_be(ce_be),
+      .e_gnt(ce_gnt), .e_rvalid(ce_rvalid), .e_rdata(ce_rdata),
       .mem_req, .mem_we, .mem_addr(c_mem_addr), .mem_wdata, .mem_ack, .mem_rdata,
       .stat_rd_count(st_rd_n), .stat_rd_cycles(st_rd_cyc), .stat_wr_count(st_wr_n), .stat_wr_cycles(st_wr_cyc),
       .stat_rd_max(st_rd_max), .stat_wr_max(st_wr_max)
@@ -264,6 +296,7 @@ module legend64_soc #(
     plic_src[10] = uart_irq;
     plic_src[2]  = eth_irq;
     plic_src[3]  = ext_irq;
+    plic_src[4]  = ext_irq2;
   end
   legend_plic u_plic (
       .clk, .rst(!core_rst_n),

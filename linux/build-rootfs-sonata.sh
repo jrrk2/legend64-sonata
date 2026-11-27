@@ -26,6 +26,10 @@ PROGS=${PROGS:-usr/bin/bash usr/bin/dash usr/bin/ls usr/bin/cat usr/bin/cp usr/b
 debdb=; [ -n "${SSH:-}" ] && [ -x "$deb/usr/sbin/dropbear" ] && debdb=1
 [ -n "${SSH:-}" ] && PROGS="$PROGS usr/lib/openssh/sftp-server usr/lib/sftp-server"
 [ -n "$debdb" ] && PROGS="$PROGS usr/sbin/dropbear"
+# SD=1: for a kernel built with SD=1 -- cmp, to compare what was written with what is read (mount, umount, dd,
+# md5sum are there already). No mkfs, fsck or fdisk: a card is partitioned and formatted where there is memory
+# for it (e2fsck needs more than this system has; the Debian root has no dosfstools). /etc/motd says how to use it.
+[ -n "${SD:-}" ] && PROGS="$PROGS usr/bin/cmp"
 root=$here/out/rootfs-sonata; rm -rf "$root"
 mkdir -p "$root"/{usr/bin,usr/sbin,usr/lib/riscv64-linux-gnu,etc,proc,sys,dev,tmp,run,root,mnt,var}
 ln -s usr/bin "$root/bin"; ln -s usr/sbin "$root/sbin"; ln -s usr/lib "$root/lib"
@@ -63,4 +67,5 @@ if [ -n "${SSH:-}" ]; then
   echo /bin/bash > "$root/etc/shells"                    # (and wants the login shell listed)
 fi
 printf 'export PATH=/usr/bin:/usr/sbin\nexport HOME=/root TERM=vt100 PS1="sonata:\\w# "\n' > "$root/etc/profile"
+[ -n "${SD:-}" ] && install -m 644 "$here/initramfs/motd-sonata-sd" "$root/etc/motd"
 echo "rootfs: $(du -sh "$root" | cut -f1), $(find "$root" -type f | wc -l) files; largest:"; find "$root" -type f -printf '%s %P\n' | sort -rn | head -6
