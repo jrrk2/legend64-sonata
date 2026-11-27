@@ -9,7 +9,7 @@
 #   BOOTARGS: the kernel command line (default: the device tree's)
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-T=${TOOLS_ROOT:-}; dtc=dtc; [ -n "$T" ] && [ -x "$T/usr/bin/dtc" ] && dtc="$dtc"   # (TOOLS_ROOT's, else the one in PATH)
+T=${TOOLS_ROOT:-}; dtc=dtc; [ -n "$T" ] && [ -x "$T/usr/bin/dtc" ] && dtc="env LD_LIBRARY_PATH=$T/usr/lib/x86_64-linux-gnu $T/usr/bin/dtc"   # (TOOLS_ROOT's, else the one in PATH)
 sbi=${OPENSBI:-$here/out/fw_jump-sonata.bin}
 # NETIP (and NETPING, comma separated): the init script brings eth0 up with that address and pings, by itself
 [ -n "${NETIP:-}" ] && BOOTARGS="${BOOTARGS:-console=ttyS0,115200 earlycon rdinit=/init} netip=$NETIP${NETPING:+ netping=$NETPING}"
