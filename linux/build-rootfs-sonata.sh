@@ -52,7 +52,7 @@ echo sonata > "$root/etc/hostname"
 printf 'root::0:0:root:/root:/bin/bash\n' > "$root/etc/passwd"; printf 'root:x:0:\nnogroup:x:65534:\n' > "$root/etc/group"
 if [ -n "${SSH:-}" ]; then
   keys=$here/out/sonata-hostkeys; mkdir -p "$keys" "$root/etc/dropbear" "$root/root/.ssh"
-  [ -f "$keys/dropbear_ed25519_host_key" ] || "$here/out/dropbear/dropbearkey-host" -t ed25519 -f "$keys/dropbear_ed25519_host_key" > /dev/null
+  [ -f "$keys/dropbear_ed25519_host_key" ] || python3 "$here/../scripts/mkdropbearkey.py" "$keys/dropbear_ed25519_host_key"
   install -m 600 "$keys/dropbear_ed25519_host_key" "$root/etc/dropbear/"
   if [ -z "$debdb" ]; then
     install -m 755 "$here/out/dropbear/dropbearmulti" "$root/usr/sbin/dropbearmulti"
