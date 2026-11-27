@@ -221,7 +221,7 @@ module tb;
           #(2 * BIT) send("e");
           wait (prompts == 2);
           $display("\n@@ ethtest: %s; model: %0d resets, %0d register reads, %0d writes, %0d framing errors",
-                   (eth_ok && eth.bad == 0 && eth.resets == 2 && eth.reg_reads != 0) ? "PASS" : "FAIL",
+                   (eth_ok && eth.bad == 0 && eth.resets == 3 && eth.reg_reads != 0) ? "PASS" : "FAIL",
                    eth.resets, eth.reg_reads, eth.reg_writes, eth.bad);
           #(2 * BIT) $finish;
         end

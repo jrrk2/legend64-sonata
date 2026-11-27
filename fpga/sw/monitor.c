@@ -111,8 +111,27 @@ struct desc { uint64_t addr; uint32_t len; uint32_t flags; };
 #define RX_BUF(i)  (NET_BASE + 0x10000 + 2048UL * (i))
 #define TX_BUF     ((uint8_t *)(NET_BASE + 0x8000 + 2))
 
+#ifdef SONATA
+// The Sonata's network (the KSZ8851 behind the SPI host, further down): frames are built and received in the boot
+// memory, the transmit one behind the five bytes the chip wants before it.
+#undef TX_BUF
+static uint8_t net_tx[1612], net_rx[1604];
+#define TX_BUF     (net_tx + 5)
+static const uint8_t my_mac[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x01};
+static const uint8_t my_ip[4] = {192, 168, 1, 240};
+static int net_up;                  // the controller answered and is receiving
+static int net_go;                  // the loader asks for the image in memory to be started (as 'g')
+static struct { int pending; uint32_t off, flags; char name[64]; } nj;   // the loader asks for a file by TFTP
+static uint32_t img_len;            // the image last loaded (what 'W', 'K', 'A' write to the flash and 'g' starts)
+static void eth_init(void);
+static void eth_stop(void);
+static void eth_send(int len);
+static void eth_poll(void);
+static int  eth_link(void);
+#else
 static const uint8_t my_mac[6] = {0x02, 0x00, 0x00, 0xfa, 0xb1, 0xe5};
 static const uint8_t my_ip[4] = {192, 168, 1, 51};
+#endif
 #ifndef TFTP_SERVER
 #define TFTP_SERVER 192, 168, 1, 176
 #endif
@@ -211,6 +230,7 @@ static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
 static uint32_t rdle32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint64_t rdle64(const uint8_t *p) { return rdle32(p) | (uint64_t)rdle32(p + 4) << 32; }
 
+#ifndef SONATA
 static void eth_init(void) {
   ETH(E_CTRL) = 0x100;                       // stop, ring positions to zero
   for (int i = 0; i < RX_N; i++) { RX_RING[i].addr = RX_BUF(i); RX_RING[i].len = 0; RX_RING[i].flags = 0; }
@@ -234,6 +254,7 @@ static void eth_send(int len) {
   for (uint64_t t0 = MTIME; !(d->flags & 1) && MTIME - t0 < CLOCK_HZ / 10; ) ;
   n_tx++;
 }
+#endif
 
 static void arp_send(int reply, const uint8_t *dst_mac, const uint8_t *dst_ip) {
   uint8_t *t = TX_BUF;
@@ -289,6 +310,17 @@ static void udp_loader(const uint8_t *r, int len) {
     const uint32_t v[4] = {fj.state, fj.done, fj.total, fj.written};
     for (int i = 0; i < 16; i++) TX_BUF[42 + 24 + i] = v[i / 4] >> (8 * (i % 4));
     extra = 16;
+#ifdef SONATA
+  } else if (cmd == 7) {            // the image at the start of memory is n bytes long; address 1: start it, as 'g'
+    img_len = n; net_go = addr == 1;
+  } else if (cmd == 8 && len > 42 + 24) {   // fetch the named file from the TFTP server: to the flash at `addr`
+    if (fj.state != 1 && !nj.pending) {     // (n bit 0: as the boot image), or (n bit 1) to memory, and start it
+      int i = 0;
+      for (; i < (int)sizeof nj.name - 1 && 42 + 24 + i < len && h[24 + i]; i++) nj.name[i] = h[24 + i];
+      nj.name[i] = 0; nj.off = addr; nj.flags = n; nj.pending = 1;
+      fj.state = 1; fj.done = fj.total = fj.written = 0;
+    }
+#endif
   } else if (cmd != 3) return;
   if (cmd != 3 && cmd != 6) loader_seen = 1;
   // reply: swap addresses and ports, echo the header with bit 7 set in the command
@@ -333,7 +365,13 @@ static struct {
   uint8_t  *dst;
   uint32_t got;
   int      progress;                // something arrived since the last look
+  // to the flash (Sonata): the data gathers at dst; at 64 KiB, or at the end, flush is set and the block is not
+  // acknowledged until tftp_get has written what gathered to the flash (the server waits, and says it again)
+  int      sink, flush, last;
+  uint32_t in_buf;
 } tf;
+static int tf_want_sink;
+static int tf_sink(void);
 
 static void tftp_ack(uint16_t block) {
   uint8_t *t = TX_BUF + 42;
@@ -353,7 +391,7 @@ static void tftp_rrq(const char *name) {
 
 // a UDP datagram from the server to the transfer's port: p is the TFTP packet, n its length
 static void tftp_rx(const uint8_t *p, int n, uint16_t sport) {
-  if (!tf.active || tf.done || tf.failed || n < 4) return;
+  if (!tf.active || tf.done || tf.failed || tf.flush || n < 4) return;
   uint16_t op = rd16(p), block = rd16(p + 2);
   if (tf.srv_port && sport != tf.srv_port) return;
   if (op == 5) {                                            // error: code, then a message
@@ -377,21 +415,21 @@ static void tftp_rx(const uint8_t *p, int n, uint16_t sport) {
     if (!tf.srv_port) tf.srv_port = sport;                  // a server without options: 512-byte blocks
     if (block == tf.next) {
       const uint8_t *src = p + 4;
-      for (int i = 0; i < n - 4; i++) tf.dst[tf.got + i] = src[i];
-      tf.got += n - 4;
+      for (int i = 0; i < n - 4; i++) tf.dst[(tf.sink ? tf.in_buf : tf.got) + i] = src[i];
+      tf.got += n - 4; tf.in_buf += n - 4;
       tf.next++;
       tf.progress = 1;
-      if ((uint32_t)(n - 4) < tf.blksize) tf.done = 1;
+      if (tf.sink) {
+        tf.last = (uint32_t)(n - 4) < tf.blksize;
+        if (tf.last || tf.in_buf >= 0x10000) { tf.flush = 1; return; }
+      } else if ((uint32_t)(n - 4) < tf.blksize) tf.done = 1;
     }
     tftp_ack(tf.next - 1);                                  // also repeats the last one for a duplicate
   }
 }
 
-static void eth_poll(void) {
-  volatile struct desc *d = &RX_RING[rx_next];
-  if (!(d->flags & 1)) return;
-  int len = d->len;
-  const uint8_t *r = (const uint8_t *)(RX_BUF(rx_next) + 2);
+// a frame received: r, len bytes without the checksum
+static void eth_rx(const uint8_t *r, int len) {
   n_rx++;
   int for_me = len >= 34 && r[30] == my_ip[0] && r[31] == my_ip[1] && r[32] == my_ip[2] && r[33] == my_ip[3];
   if (len >= 42 && rd16(r + 12) == 0x0806 && rd16(r + 20) == 1 &&
@@ -423,12 +461,19 @@ static void eth_poll(void) {
     int n = rd16(r + 38) - 8;
     if (n >= 4 && 42 + n <= len) tftp_rx(r + 42, n, rd16(r + 34));
   }
+}
+#ifndef SONATA
+static void eth_poll(void) {
+  volatile struct desc *d = &RX_RING[rx_next];
+  if (!(d->flags & 1)) return;
+  eth_rx((const uint8_t *)(RX_BUF(rx_next) + 2), d->len);
   // give the descriptor back
   d->flags = 0;
   rx_next = (rx_next + 1) % RX_N;
   rx_tail = (rx_tail + 1) % RX_N;
   ETH(E_RX_TAIL) = rx_tail;
 }
+#endif
 
 // ---------------------------------------------------------------- monitor
 static void status(void) {
@@ -445,6 +490,9 @@ static void status(void) {
   { uint64_t l = LCD_REG;
     puts_("\n  LCD frame buffer: "); puts_(lcd_ok ? "OK" : "FAILED"); puts_(l & 1 ? ", panel initialised, " : ", panel not yet initialised, ");
     putdec(l >> 32); puts_(" frames sent"); if (l & 2) puts_(", TEST PATTERN"); }
+  puts_("\n  ethernet 02:00:00:00:00:01 192.168.1.240, "); puts_(!net_up ? "controller not running" : eth_link() ? "link up" : "link down");
+  puts_("; frames rx "); putdec(n_rx); puts_(" tx "); putdec(n_tx); puts_(", arp "); putdec(n_arp); puts_(", ping "); putdec(n_ping);
+  puts_(", loaded "); putdec(n_load); puts_(" bytes");
 #else
   puts_(", DDR3 "); puts_((st >> 16) & 1 ? "calibrated" : "NOT calibrated");
   puts_("\n  ethernet 02:00:00:fa:b1:e5 192.168.1.51, link "); puts_(es & 1 ? "up" : "down");
@@ -465,7 +513,9 @@ static void status(void) {
   puts_(", arp "); putdec(n_arp); puts_(", ping "); putdec(n_ping); puts_(", loaded "); putdec(n_load); puts_(" bytes\n");
 }
 
-static uint32_t img_len;      // the image last loaded over the serial line (what 'W' writes to the flash)
+#ifndef SONATA
+static uint32_t img_len;      // the image last loaded over the serial line
+#endif
 static void serial_load(void) {
   uint32_t len = 0;
   for (int i = 0; i < 4; i++) len |= (uint32_t)getch() << (8 * i);
@@ -627,6 +677,9 @@ static void reconfigure(void) {
   for (;;) ;
 }
 
+#ifdef SONATA
+static void flash_job(void);
+#else
 static void flash_job(void) {
   fj.pending = 0;
   int ok = flash_update((const uint64_t *)fj.src, fj.len, fj.off, (fj.flags >> 1) & 1);
@@ -636,6 +689,7 @@ static void flash_job(void) {
     reconfigure();
   }
 }
+#endif
 
 static int selftest_failed;
 
@@ -643,7 +697,7 @@ static int tftp_get(const char *name, uint64_t addr) {
   static uint16_t port = 0x6c00;
   puts_("  "); puts_(name); puts_(" -> 0x"); puthex(addr, 8); puts_(": ");
   __builtin_memset(&tf, 0, sizeof tf);
-  tf.my_port = ++port; tf.next = 1; tf.blksize = 512; tf.dst = (uint8_t *)addr; tf.active = 1;
+  tf.my_port = ++port; tf.next = 1; tf.blksize = 512; tf.dst = (uint8_t *)addr; tf.active = 1; tf.sink = tf_want_sink;
   uint64_t t0 = MTIME;
   int tries = 0, why = 0;
   tftp_rrq(name);
@@ -654,7 +708,16 @@ static int tftp_get(const char *name, uint64_t addr) {
     if (why == 1) {                                         // nothing for a second: say it again
       if (++tries == 6) break;
       if (tf.srv_port) tftp_ack(tf.next - 1); else tftp_rrq(name);
-    } else tries = 0;
+    } else {
+      tries = 0;
+#ifdef SONATA
+      if (tf.flush) {
+        if (tf_sink()) { tf.failed = 1; break; }
+        if (tf.last) tf.done = 1;
+        tf.flush = 0; tftp_ack(tf.next - 1);
+      }
+#endif
+    }
   }
   tf.active = 0;
   if (tf.done) {
@@ -765,20 +828,23 @@ static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | 
 // page, the image from SF_DATA; 'W'), or as it is at `base` (the kernel that executes in place, at SF_KERNEL:
 // 0x6020_0000 as the processor sees it; 'K'). The two do not overlap: the boot image must end below SF_KERNEL.
 #define SF_KERNEL  0x200000u
-static void sflash_write_image(uint32_t base) {
-  const uint8_t *img = (const uint8_t *)DDR_BASE;
+static int sflash_write(const uint8_t *img, uint32_t img_len, uint32_t base) {
   uint32_t at = base ? base : SF_DATA;
-  if (!img_len) { puts_("  nothing loaded ('L' first)\n"); return; }
-  if (!base && SF_DATA + img_len > SF_KERNEL && img[0] == 'L' && img[1] == '6' && img[2] == '4' && img[3] == 'B') {
-    puts_("  too long to go below the kernel: nothing written\n"); return; }
-  if (sflash_id() != 0xef4019) { puts_("  not the flash this was written for: nothing written\n"); return; }
+  if (!img_len) { puts_("  nothing loaded\n"); return 0; }
+  if (!base && SF_DATA + img_len > SF_KERNEL) { puts_("  too long to go below the kernel: nothing written\n"); return 0; }
+  if (at + (uint64_t)img_len > 0x2000000u) { puts_("  beyond the end of the flash: nothing written\n"); return 0; }
+  if (sflash_id() != 0xef4019) { puts_("  not the flash this was written for: nothing written\n"); return 0; }
   uint32_t sum = 0, end = at + img_len;
   for (uint32_t i = 0; i < img_len; i++) sum += img[i];
+  fj.total = img_len; fj.done = fj.written = 0;       // (the network loader asks how far this is; it is answered meanwhile)
   puts_("  erasing "); putdec(((end + 0xffff) >> 16) - (base >> 16)); puts_(" blocks of 64 KiB");
-  for (uint32_t a = base & ~0xffffu; a < end; a += 0x10000) { sf_wren(); spi_sel(1); sf_addr(0xdc, a); spi_sel(0); sf_wait(); putch('.'); }
-  puts_("\n  writing "); putdec(img_len); puts_(" bytes at 0x"); puthex(at, 6);
+  for (uint32_t a = base & ~0xffffu; a < end; a += 0x10000) {
+    sf_wren(); spi_sel(1); sf_addr(0xdc, a); spi_sel(0); sf_wait(); putch('.'); eth_poll(); }
+  puts_("\n  writing "); putdec(img_len); puts_(" bytes at 0x"); puthex(at, 8);
   for (uint32_t o = 0; o < img_len; o += 256) {
     sf_program(at + o, img + o, img_len - o < 256 ? img_len - o : 256);
+    fj.done = fj.written = o;
+    if ((o & 0xfff) == 0) eth_poll();
     if ((o & 0xffff) == 0) putch('.');
   }
   if (!base) {
@@ -791,8 +857,83 @@ static void sflash_write_image(uint32_t base) {
     uint32_t n = img_len - o < 256 ? img_len - o : 256;
     sf_read(at + o, b, n);
     for (uint32_t i = 0; i < n; i++) back += b[i];
+    if ((o & 0xfff) == 0) eth_poll();
   }
+  fj.done = fj.written = img_len;
   puts_(back == sum ? "\n  read back: sum OK\n" : "\n  read back: SUM MISMATCH\n");
+  return back == sum;
+}
+static void sflash_write_image(uint32_t base) { sflash_write((const uint8_t *)DDR_BASE, img_len, base); }
+// The network loader's flash job (command 5): the bytes it put in memory, to the flash address it names; with bit 2
+// of the flags, as the boot image (the header and the image, as 'W'). Not below the kernel otherwise.
+static void flash_job(void) {
+  fj.pending = 0;
+  uint32_t off = fj.off; int bootimg = (fj.flags >> 2) & 1, ok = 0;
+  if (fj.src < DDR_BASE || fj.src + fj.len > DDR_BASE + DDR_SIZE) puts_("  flash job: its bytes are not in memory\n");
+  else if (!bootimg && (off < SF_KERNEL || (off & 0xffff))) puts_("  flash job: an address that is a multiple of 64 KiB, not below the kernel\n");
+#ifndef SONATA_NO_FLASH_WRITE
+  else ok = sflash_write((const uint8_t *)fj.src, fj.len, bootimg ? 0 : off);
+#endif
+  fj.state = ok ? 2 : 3;
+}
+// A file from the TFTP server straight to the flash, 64 KiB at a time: what has gathered at the start of memory is
+// erased for (a block of the flash as the writing first reaches it), programmed, read back and compared, and only
+// then is the server asked for more. So a file can be longer than the memory.
+static struct { uint32_t pos, erased_to, limit, sum, len; } sk;
+static int tf_sink(void) {
+  uint8_t *buf = tf.dst, b[256];
+  uint32_t n = tf.in_buf < 0x10000 ? tf.in_buf : 0x10000;
+  if (sk.pos + (uint64_t)n > sk.limit) { puts_(" too long for its place in the flash"); return 1; }
+  for (; sk.erased_to < sk.pos + n; sk.erased_to += 0x10000) { sf_wren(); spi_sel(1); sf_addr(0xdc, sk.erased_to); spi_sel(0); sf_wait(); }
+  for (uint32_t o = 0; o < n; o += 256) sf_program(sk.pos + o, buf + o, n - o < 256 ? n - o : 256);
+  eth_poll();                                           // (the loader asking how far this is)
+  for (uint32_t o = 0; o < n; o += 256) {
+    uint32_t c = n - o < 256 ? n - o : 256;
+    sf_read(sk.pos + o, b, c);
+    for (uint32_t i = 0; i < c; i++) { if (b[i] != buf[o + i]) { puts_(" the flash does not read back as written, at 0x"); puthex(sk.pos + o + i, 8); return 1; } sk.sum += b[i]; }
+  }
+  sk.pos += n; sk.len += n; fj.done = fj.written = sk.len;
+  for (uint32_t i = 0; i < tf.in_buf - n; i++) buf[i] = buf[n + i];
+  tf.in_buf -= n;
+  if (tf.in_buf && tf.last) return tf_sink();           // (the end, with more than 64 KiB gathered)
+  putch('.');
+  return 0;
+}
+// base 0 with bootimg: as the boot image (the image from SF_DATA, then the header: an interrupted write leaves none)
+static int tftp_to_flash(const char *name, uint32_t base, int bootimg) {
+  if (!bootimg && (base < SF_KERNEL || (base & 0xffff) || base >= 0x2000000u)) {
+    puts_("  an address that is a multiple of 64 KiB, not below the kernel\n"); return 0; }
+  if (sflash_id() != 0xef4019) { puts_("  not the flash this was written for: nothing written\n"); return 0; }
+  if (!tftp_server()) return 0;
+  sk.pos = bootimg ? SF_DATA : base; sk.erased_to = sk.pos & ~0xffffu; sk.sum = 0; sk.len = 0;
+  sk.limit = bootimg ? SF_KERNEL : base < 0x800000u ? 0x800000u : 0x2000000u;   // boot image, kernel, the rest
+  img_len = 0;                                          // (the memory's start is the buffer)
+  tf_want_sink = 1; int bad = tftp_get(name, DDR_BASE); tf_want_sink = 0;
+  if (bad) { puts_("  NOT written whole\n"); return 0; }
+  if (bootimg) {
+    uint8_t h[12];
+    for (int i = 0; i < 4; i++) { h[i] = SF_MAGIC >> (8 * i); h[4 + i] = sk.len >> (8 * i); h[8 + i] = sk.sum >> (8 * i); }
+    sf_program(0, h, 12);
+  }
+  puts_("  in the flash at 0x"); puthex(bootimg ? 0 : base, 8); puts_(", read back and compared\n");
+  return 1;
+}
+static void go_image(void);
+static void net_job(void) {
+  nj.pending = 0; loader_seen = 0;
+  int ok;
+  if (nj.flags & 2) {
+    ok = tftp_server() && !tftp_get(nj.name, DDR_BASE);
+    fj.state = ok ? 2 : 3;
+    if (ok) { img_len = tf.got; for (uint64_t t0 = MTIME; MTIME - t0 < (uint64_t)CLOCK_HZ / 2; ) eth_poll(); go_image(); }   // (the host reads the result)
+  } else {
+#ifdef SONATA_NO_FLASH_WRITE
+    ok = 0;
+#else
+    ok = tftp_to_flash(nj.name, nj.off, nj.flags & 1);
+#endif
+    fj.state = ok ? 2 : 3;
+  }
 }
 static int sflash_header(uint32_t *len, uint32_t *sum) {
   uint8_t h[12]; sf_read(0, h, 12);
@@ -823,6 +964,9 @@ static int sflash_load_image(void) {
 // chip ID (register 0xC0: 0x887x), a register written and read back, the interrupt line. Nothing is left enabled.
 #define ETH_SPI(o) REG32(0x40002000 + (o))
 #define ETH_PINS   REG32(0x4000004c)
+#ifndef NET_LINK_MS
+#define NET_LINK_MS 3000                   /* how long the link is waited for before the flash is started from */
+#endif
 #ifndef ETH_RESET_MS
 #define ETH_RESET_MS 20                    /* held in reset; five times as long before the chip is spoken to */
 #endif
@@ -859,6 +1003,83 @@ static void eth_check(void) {
   puts_(", cleared "); putdec(i2); puts_("; P1SR "); puthex(eth_rd(0xf8), 4); putch('\n');
   int ok = (id & 0xfff0) == 0x8870 && b1 == 0x5aa5 && b2 == 0xa55a && !i0 && !i2 && i1 == (isr >> 15);
   puts_(ok ? "  Ethernet controller: OK\n" : "  Ethernet controller: FAILED\n");
+}
+// The monitor's own use of the controller: the set-up, the sending and the receiving of fpga/sw/ethtest.c, which is
+// the earlier design's BIOS's. Polled; the chip's interrupt line is not used. Before anything is started the chip
+// is reset by its pin again (eth_stop), so Linux finds it as it always did.
+enum { K_MARL = 0x10, K_MARM = 0x12, K_MARH = 0x14, K_GRR = 0x26, K_TXCR = 0x70, K_RXCR1 = 0x74, K_RXCR2 = 0x76, K_TXMIR = 0x78,
+       K_RXFHSR = 0x7c, K_RXFHBCR = 0x7e, K_TXQCR = 0x80, K_RXQCR = 0x82, K_TXFDPR = 0x84, K_RXFDPR = 0x86, K_IER = 0x90, K_ISR = 0x92,
+       K_RXFCTR = 0x9c, K_FCLWR = 0xb0, K_FCHWR = 0xb2, K_CIDER = 0xc0, K_P1CR = 0xf6, K_P1SR = 0xf8, K_RXQ = 1 << 5 };
+static void eth_set(uint8_t reg, uint16_t m) { eth_wr(reg, eth_rd(reg) | m); }
+static void eth_idle(void) { for (int n = 100000; !(ETH_SPI(ESPI_STATUS) & (1u << 26)) && n; n--) ; }
+static int eth_link(void) { return net_up && ((eth_rd(K_P1SR) >> 5) & 1); }
+static void eth_stop(void) { if (net_up) eth_reset(); net_up = 0; }
+static void eth_init(void) {
+  uint16_t id = 0;
+  net_up = 0;
+  eth_reset(); wait_ms(5 * ETH_RESET_MS);
+  for (int attempt = 0; attempt < 3 && (id & 0xfff0) != 0x8870; attempt++) {
+    ETH_SPI(ESPI_CONTROL) = 1u << 31; wait_ms(1);
+    ETH_SPI(ESPI_CFG) = (1u << 29) | 1; ETH_SPI(ESPI_CS) = 1; eth_idle(); wait_ms(1);
+    for (int i = 0; i < 10; i++) { ETH_SPI(ESPI_CS) = 0; wait_ms(1); ETH_SPI(ESPI_CS) = 1; wait_ms(1); }
+    wait_ms(ETH_RESET_MS / 2);
+    eth_wr(K_GRR, 1); wait_ms(5 * ETH_RESET_MS); eth_wr(K_GRR, 0); wait_ms(5 * ETH_RESET_MS);
+    id = eth_rd(K_CIDER);
+  }
+  if ((id & 0xfff0) != 0x8870) { puts_("  the Ethernet controller does not answer: no network\n"); return; }
+  eth_wr(K_MARH, my_mac[0] << 8 | my_mac[1]); eth_wr(K_MARM, my_mac[2] << 8 | my_mac[3]); eth_wr(K_MARL, my_mac[4] << 8 | my_mac[5]);
+  eth_wr(K_TXFDPR, 0x4000); eth_wr(K_TXCR, 0x00ee);
+  eth_wr(K_RXFDPR, 0x4000); eth_wr(K_RXFCTR, 0x0001); eth_wr(K_RXCR1, 0x7ce0); eth_wr(K_RXCR2, 0x009c); eth_wr(K_RXQCR, K_RXQ);
+  eth_set(K_P1CR, 1 << 13);                              // auto-negotiation again
+  eth_wr(K_FCLWR, 0x0600); eth_wr(K_FCHWR, 0x0400);
+  eth_wr(K_ISR, 0xffff); eth_wr(K_IER, 0xe000);
+  eth_set(K_TXCR, 1); eth_set(K_RXCR1, 1);
+  net_up = 1;
+}
+// send the frame built in TX_BUF
+static void eth_send(int len) {
+  if (!net_up) return;
+  int t = 100000;
+  while (t-- > 0 && (eth_rd(K_TXMIR) & 0x0fff) < len + 4) ;
+  if (t <= 0) return;
+  eth_wr(K_TXFDPR, 0x4000);
+  eth_wr(K_RXQCR, K_RXQ | (1 << 3));                     // the chip's data transfer mode
+  uint32_t pad = (-len) & 3, total = 1 + 4 + len + pad;
+  net_tx[0] = 0xc0; net_tx[1] = 0x00; net_tx[2] = 0x80; net_tx[3] = len & 255; net_tx[4] = len >> 8;
+  for (uint32_t i = 0; i < pad + 3; i++) net_tx[5 + len + i] = 0;
+  for (uint32_t i = 0; i < total; i += 4)
+    ETH_SPI(ESPI_TX + i) = net_tx[i] | net_tx[i + 1] << 8 | net_tx[i + 2] << 16 | (uint32_t)net_tx[i + 3] << 24;
+  ETH_SPI(ESPI_CS) = 0; ETH_SPI(ESPI_START) = total; eth_idle(); ETH_SPI(ESPI_CS) = 1;
+  eth_wr(K_RXQCR, K_RXQ);
+  eth_set(K_TXQCR, 1);                                   // into the queue
+  n_tx++;
+}
+static void eth_poll(void) {
+  if (!net_up) return;
+  uint16_t isr = eth_rd(K_ISR);
+  if (isr) eth_wr(K_ISR, isr);
+  if (isr & (1 << 8)) { uint16_t c = eth_rd(K_RXCR1); if (!(c & 1)) eth_wr(K_RXCR1, c | 1); }
+  if (!(isr & (1 << 13))) return;
+  uint16_t frames = eth_rd(K_RXFCTR) >> 8;
+  for (uint16_t f = 0; f < frames; f++) {
+    uint16_t st = eth_rd(K_RXFHSR), len = eth_rd(K_RXFHBCR) & 0xfff;
+    if (!(st & 0x8000) || (st & 0x17) || len <= 4 || len > 1536) { eth_wr(K_RXQCR, K_RXQ | 1); continue; }   // let go of it
+    uint16_t flen = len - 4, al = (len + 3) & ~3;
+    eth_wr(K_RXFDPR, 0x4000);
+    eth_wr(K_RXQCR, K_RXQ | (1 << 3));
+    uint32_t total = 1 + al + 8;
+    ETH_SPI(ESPI_TX) = 0x80;
+    for (uint32_t w = 1; w < (total + 3) / 4; w++) ETH_SPI(ESPI_TX + 4 * w) = 0;
+    ETH_SPI(ESPI_CS) = 0; ETH_SPI(ESPI_START) = total; eth_idle();
+    for (uint32_t w = 2; w <= (9 + flen) / 4; w++) {     // the frame begins nine bytes in: byte 1 of word 2
+      uint32_t v = ETH_SPI(ESPI_RX + 4 * w);
+      for (int k = 0; k < 4; k++) { int i = 4 * (int)w + k - 9; if (i >= 0 && i < flen) net_rx[i] = v >> (8 * k); }
+    }
+    ETH_SPI(ESPI_CS) = 1;
+    eth_wr(K_RXQCR, K_RXQ | 1);
+    if (!__builtin_memcmp(net_rx + 6, my_mac, 6)) continue;      // our own
+    eth_rx(net_rx, flen);
+  }
 }
 #endif
 
@@ -926,7 +1147,7 @@ int main(void) {
 #ifdef SONATA
   lcd_ok = lcd_check();
   lcd_screen();
-  eth_reset();
+  eth_init();                       // (the link negotiates while the memory is tested)
 #endif
   puts_("\n\nlegend64 on " BOARD " - RV64GC boot monitor\n");
   int ddr_bad = 0;
@@ -964,12 +1185,17 @@ int main(void) {
 #endif
 #ifdef SONATA
   { uint32_t len, sum;
+#ifndef QUICK
+    for (uint64_t t0 = MTIME; net_up && !eth_link() && MTIME - t0 < (uint64_t)(CLOCK_HZ / 1000) * NET_LINK_MS; ) wait_ms(NET_LINK_MS / 60);
+#endif
+    if (eth_link()) { arp_send(0, 0, my_ip); puts_("  network: 192.168.1.240, the loader's port 6464\n"); }   // announces the address
+    else puts_("  network: no link\n");
     sflash_quad_init();
     if (sflash_header(&len, &sum)) {
-      puts_("boot image in the flash: starting in 2 s; any key for the prompt\n");
+      puts_("boot image in the flash: starting in 2 s; any key, or the network loader, for the prompt\n");
       uint64_t t0 = MTIME; int key = 0;
 #ifndef QUICK
-      while (MTIME - t0 < 2 * (uint64_t)CLOCK_HZ) if (getch_nb() >= 0) { key = 1; break; }
+      while (MTIME - t0 < 2 * (uint64_t)CLOCK_HZ) { eth_poll(); if (loader_seen || getch_nb() >= 0) { key = 1; break; } }
 #else
       (void)t0;                           // (a build for simulation does not wait)
 #endif
@@ -983,6 +1209,13 @@ int main(void) {
     eth_poll();
     if (boot_entry) boot(boot_entry, boot_arg);
     if (fj.pending) { putch('\n'); flash_job(); puts_("> "); }
+#endif
+#ifdef SONATA
+    eth_poll();
+    if (net_go) { net_go = 0; putch('\n'); go_image(); puts_("> "); }
+    if (boot_entry) boot(boot_entry, boot_arg);
+    if (fj.pending) { putch('\n'); flash_job(); puts_("> "); }
+    if (nj.pending) { putch('\n'); net_job(); puts_("> "); }
 #endif
     int c = getch_nb();
     if (c < 0) continue;
@@ -1004,7 +1237,11 @@ int main(void) {
     else if (c == 'g') go_image();
 #ifdef SONATA
     else if (c == 'F') { putch('\n'); sflash_id(); }
-    else if (c == 'e') { putch('\n'); eth_check(); }
+    else if (c == 'e') { putch('\n'); eth_check(); eth_init(); }
+    else if (c == 'n') {                 // the boot image from the TFTP server, started as 'g' would
+      putch('\n'); loader_seen = 0;
+      if (tftp_server() && !tftp_get("legend64/sonata-boot.img", DDR_BASE)) { img_len = tf.got; go_image(); }
+    }
     else if (c == 'l') { putch('\n'); lcd_ok = lcd_check(); lcd_screen(); LCD_REG = 0; status(); }   // the LCD's picture again
     else if (c == 'P') { putch('\n'); LCD_REG ^= 2; status(); }                                    // the hardware's test pattern, on and off
 #ifndef SONATA_NO_FLASH_WRITE           /* a monitor for trying things on a board whose flash must stay as it is */
@@ -1028,6 +1265,13 @@ int main(void) {
       putch('\n');
       if (ok && at >= SF_KERNEL && !(at & 0xffff)) sflash_write_image(at);
       else puts_("  an address of eight hex digits, a multiple of 64 KiB, not below the kernel\n");
+    }
+#endif
+#ifndef SONATA_NO_FLASH_WRITE
+    else if (c == 'U') {                 // the whole system from the TFTP server to the flash; the boot image last
+      putch('\n'); loader_seen = 0;
+      if (tftp_to_flash("legend64/sonata-kernel.img", SF_KERNEL, 0) && tftp_to_flash("legend64/sonata-root.img", 0x800000, 0))
+        tftp_to_flash("legend64/sonata-boot.img", 0, 1);
     }
 #endif
     else if (c == 'b') { putch('\n'); if (sflash_load_image()) go_image(); }
