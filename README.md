@@ -2,7 +2,8 @@
 
 An RV64GC processor core with supervisor mode and Sv39 virtual memory, a system-on-chip around
 it for the Xilinx VC707 board (DDR3, gigabit Ethernet, UART), and the software to boot Debian on
-it from an NFS root.
+it from an NFS root. A second system, for the lowRISC Sonata board, runs Linux from SPI flash in
+8 MiB of RAM: see [On the lowRISC Sonata board](#on-the-lowrisc-sonata-board).
 
     git clone --recurse-submodules <this repository>
     # or, in an existing clone:
@@ -17,6 +18,99 @@ it from an NFS root.
 | `linux/` | kernel configuration and build script, the Ethernet driver, device tree, initramfs and Debian NFS-root scripts; see `linux/README.md` |
 | `third_party/` | dependencies as submodules, below |
 | `ref/` | `riscv-tests` (the ISA tests) and `picorv32` (comparison core for the benchmarks), as submodules |
+
+## On the lowRISC Sonata board
+
+The same core (single issue) on the Sonata: an XC7A50T, 8 MiB of HyperRAM, a 32 MiB SPI flash, a KSZ8851
+Ethernet controller on SPI and a 160 x 128 LCD. Linux 6.18 runs with its kernel and every program **executing
+in place from the flash**, so that the 8 MiB hold only data: about 4.2 MiB are free at the shell prompt.
+
+| | |
+|---|---|
+| Clock | 50 MHz, timing met with Vivado 2020.2 |
+| Area | about 20,800 LUT (64 %), 69 of 75 block RAM tiles |
+| Memory | HyperRAM through a DDR controller (`fpga/rtl/hyperram/`), behind a 128 KiB direct-mapped cache |
+| Flash | read by the cache a line at a time, four data lines (command 6Ch, 352 clocks a line); mapped at `0x6000_0000` |
+| Ethernet | the KSZ8851 behind the SPI host of the earlier Sonata Linux design (`fpga/rtl/sonata_spi/`), with that design's drivers |
+| LCD | a frame buffer in block RAM streamed to the panel 36 times a second (`fpga/rtl/legend_lcdfb.sv`); `/dev/fb0` by mainline's `simple-framebuffer` |
+| CoreMark | 97 to 99 (1.95 per MHz; the VC707 gives 2.38 per MHz from RAM) |
+
+The flash: boot image (OpenSBI and the device tree) from 0, kernel at 2 MiB, root filesystem at 8 MiB to the
+end. The root is a cramfs with nothing compressed (`scripts/mkcramfs_xip.py`), its programs and libraries
+taken as they are from a Debian trixie riscv64 root; the kernel maps their text straight from the flash.
+
+### Building
+
+What is needed: Vivado 2020.2, Verilator (simulation), a `riscv64-unknown-elf` GCC for the monitor, the
+`riscv64-linux-gnu` GCC of `linux/tools/root` for the kernel, the kernel source the VC707 build uses
+(`linux/README.md`), and a Debian riscv64 root to take the programs from (`DEBROOT`, default
+`/srv/nfs/fable64`, the root the VC707 boots over NFS; with the `dropbear-bin` package in it for SSH).
+
+    # 1. the boot monitor (goes into the bitstream) and the bitstream: build/sonata/<name>/legend64_sonata.bit
+    make -C fpga/sw sonata P=<path>/riscv64-unknown-elf- OUT=$PWD/build/fpga
+    LEGEND_BAUD=1000000 bash fpga/scripts/build_sonata.sh net2 50 32 16 98.4375 3 8FE7 50a70e02 11
+    #   <name> <MHz> <PLL mult> <PLL div> <HyperRAM read phase> <latency> <CR0> <build id> <log2 of cache lines>
+    #   the script fails the build on the synthesis warnings that have meant broken hardware here
+
+    # 2. OpenSBI, the kernel that executes in place, the device tree and the boot image (in linux/out/)
+    cd linux
+    ./build-opensbi-sonata.sh                                        # fw_jump-sonata-xip.bin
+    XIP=1 ROOT=cramfs NET=1 FB=1 NFS=1 ./build-kernel-sonata.sh      # xipImage-sonata-cramfs-net-fb-nfs.flash
+    FLASH=1 ./build-sonata-fb-image.sh                               # sonata-cramfs-net-fb-boot.img
+
+    # 3. the root filesystem
+    NET=1 SSH=1 ./build-rootfs-sonata.sh                             # the tree out/rootfs-sonata
+    python3 ../scripts/mkcramfs_xip.py out/rootfs-sonata out/rootfs-sonata.cramfs
+
+Kernel variants are environment variables of `build-kernel-sonata.sh`, each a fragment in `linux/kernel/` on
+top of `allnoconfig`: `XIP=1` (execute in place; `kernel/patches/sonata-xip.patch` is what mainline needs for
+8 MiB), `ROOT=cramfs`, `NET=1`, `FB=1` (`FBCON=1` for a text console on the LCD as well), `NFS=1`. The shared
+kernel source is never modified: patches go onto a copy made of hard links.
+
+Compiling programs for it: `riscv64-linux-gnu-gcc -O2 -march=rv64gc -mabi=lp64d --sysroot=linux/tools/root`,
+dynamically linked. Ubuntu's cross compiler defaults to RVA23, and its static libc and libgcc contain
+instructions this core does not have: always give `-march`, and do not link statically with it.
+
+### Loading and flashing
+
+The bitstream is loaded over JTAG (`openFPGALoader -c ft4232 legend64_sonata.bit`) or stored in one of the
+board's three slots as a UF2 (`uf2conv -b 0x00000000 -f 0x6ce29e6b -c -o x.slot1.uf2 legend64_sonata.bit`;
+base `0x10000000` and `0x20000000` for slots 2 and 3; copy the file to the board's `SONATA` drive).
+
+The monitor comes up on the serial port (1,000,000 baud with `LEGEND_BAUD` as above) and on the network at
+192.168.1.240, and starts what is in the flash after two seconds. Everything is written **over Ethernet** by
+`fpga/scripts/sonata_net.py`, which has the monitor fetch each file from a TFTP server (192.168.1.176,
+directory `legend64/`; both addresses are constants in `fpga/sw/monitor.c`) 64 KiB at a time, each piece
+erased for, programmed, read back and compared before the next is asked for; the LCD shows a progress bar:
+
+    fpga/scripts/sonata_net.py stop          # then reset the board: the monitor stays at its prompt
+    fpga/scripts/sonata_net.py kernel  linux/out/xipImage-sonata-cramfs-net-fb-nfs.flash   # 36 s
+    fpga/scripts/sonata_net.py root    linux/out/rootfs-sonata.cramfs                      # 3 minutes
+    fpga/scripts/sonata_net.py bootimg linux/out/sonata-cramfs-net-fb-boot.img             # last
+    fpga/scripts/sonata_net.py run <boot image>     # to memory and started; nothing is written
+
+The serial line is the reserve: `L` loads an image (`fpga/scripts/sonata_boot.sh`), `W`, `K` and `A<address>`
+write it to the flash as boot image, kernel, or at an address; `i` status, `F` flash ID, `e` Ethernet check,
+`l` and `P` the LCD's picture and test pattern, `b` boot from the flash.
+
+A kernel whose device tree has the frame buffer must only be started on a bitstream that has it: on an older
+one those addresses are the flash's SPI registers.
+
+### Running
+
+`ssh root@192.168.1.240` (Dropbear, by key only: the public keys are put into the root when it is built, from
+`~/.ssh` and `linux/out/sonata-hostkeys/authkey-*.pub`, and the host key is made once and kept there too) and
+`scp`. The NFS client has no helper programs in the root:
+
+    mount -t nfs -o nolock,vers=3,addr=192.168.1.176 192.168.1.176:/srv/nfs/fable64 /mnt
+
+Programs run from the flash execute in place; programs copied to `/tmp` or run from NFS have their text in RAM.
+
+### Simulation
+
+`scripts/build_sonata_sim.sh <name>` builds the whole system with models of the HyperRAM, the flash, the
+Ethernet controller and the LCD (`fpga/tb/tb_sonata.sv`); `+flashtest`, `+ethtest` and `+lcdtest` are its
+self-tests, and `+flload=<hex>` boots a flash image made by `scripts/flimage.py`.
 
 ## Measured against Rocket and CVA6
 
