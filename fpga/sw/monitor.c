@@ -369,6 +369,7 @@ static struct {
   // acknowledged until tftp_get has written what gathered to the flash (the server waits, and says it again)
   int      sink, flush, last;
   uint32_t in_buf;
+  uint32_t tsize;                   // the file's length, if the server said (RFC 2349); else 0
 } tf;
 static int tf_want_sink;
 static int tf_sink(void);
@@ -380,7 +381,7 @@ static void tftp_ack(uint16_t block) {
 }
 
 static void tftp_rrq(const char *name) {
-  static const char opts[] = "octet\0blksize\0001400";       // mode, then the block size option
+  static const char opts[] = "octet\0blksize\0" "1400\0tsize\0" "0";   // mode; the block size wanted; and how long is the file?
   uint8_t *t = TX_BUF + 42;
   int n = 0;
   t[n++] = 0; t[n++] = 1;
@@ -401,13 +402,14 @@ static void tftp_rx(const uint8_t *p, int n, uint16_t sport) {
   } else if (op == 6 && tf.next == 1 && !tf.srv_port) {     // option acknowledgement
     tf.srv_port = sport;
     for (int i = 2; i + 8 < n; ) {                          // "blksize\0<digits>\0"
-      int is_blk = p[i] == 'b' && p[i + 1] == 'l' && p[i + 2] == 'k';
+      int is_blk = p[i] == 'b' && p[i + 1] == 'l' && p[i + 2] == 'k', is_ts = p[i] == 't' && p[i + 1] == 's';
       while (i < n && p[i]) i++;
       i++;
       uint32_t v = 0;
       while (i < n && p[i]) v = v * 10 + (p[i++] - '0');
       i++;
       if (is_blk && v >= 8 && v <= TFTP_BLKSIZE) tf.blksize = v;
+      if (is_ts) tf.tsize = v;
     }
     tftp_ack(0);
     tf.progress = 1;
@@ -828,6 +830,9 @@ static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | 
 // page, the image from SF_DATA; 'W'), or as it is at `base` (the kernel that executes in place, at SF_KERNEL:
 // 0x6020_0000 as the processor sees it; 'K'). The two do not overlap: the boot image must end below SF_KERNEL.
 #define SF_KERNEL  0x200000u
+static void lcd_job(const char *what, const char *name);
+static void lcd_progress(uint32_t done, uint32_t total);
+static void lcd_result(int ok);
 static int sflash_write(const uint8_t *img, uint32_t img_len, uint32_t base) {
   uint32_t at = base ? base : SF_DATA;
   if (!img_len) { puts_("  nothing loaded\n"); return 0; }
@@ -837,6 +842,7 @@ static int sflash_write(const uint8_t *img, uint32_t img_len, uint32_t base) {
   uint32_t sum = 0, end = at + img_len;
   for (uint32_t i = 0; i < img_len; i++) sum += img[i];
   fj.total = img_len; fj.done = fj.written = 0;       // (the network loader asks how far this is; it is answered meanwhile)
+  lcd_job("FLASH WRITE", base ? base == SF_KERNEL ? "kernel" : "image" : "boot image");
   puts_("  erasing "); putdec(((end + 0xffff) >> 16) - (base >> 16)); puts_(" blocks of 64 KiB");
   for (uint32_t a = base & ~0xffffu; a < end; a += 0x10000) {
     sf_wren(); spi_sel(1); sf_addr(0xdc, a); spi_sel(0); sf_wait(); putch('.'); eth_poll(); }
@@ -845,7 +851,7 @@ static int sflash_write(const uint8_t *img, uint32_t img_len, uint32_t base) {
     sf_program(at + o, img + o, img_len - o < 256 ? img_len - o : 256);
     fj.done = fj.written = o;
     if ((o & 0xfff) == 0) eth_poll();
-    if ((o & 0xffff) == 0) putch('.');
+    if ((o & 0xffff) == 0) { putch('.'); lcd_progress(o, img_len); }
   }
   if (!base) {
     uint8_t h[12];
@@ -860,6 +866,7 @@ static int sflash_write(const uint8_t *img, uint32_t img_len, uint32_t base) {
     if ((o & 0xfff) == 0) eth_poll();
   }
   fj.done = fj.written = img_len;
+  lcd_progress(img_len, img_len); lcd_result(back == sum);
   puts_(back == sum ? "\n  read back: sum OK\n" : "\n  read back: SUM MISMATCH\n");
   return back == sum;
 }
@@ -892,7 +899,8 @@ static int tf_sink(void) {
     sf_read(sk.pos + o, b, c);
     for (uint32_t i = 0; i < c; i++) { if (b[i] != buf[o + i]) { puts_(" the flash does not read back as written, at 0x"); puthex(sk.pos + o + i, 8); return 1; } sk.sum += b[i]; }
   }
-  sk.pos += n; sk.len += n; fj.done = fj.written = sk.len;
+  sk.pos += n; sk.len += n; fj.done = fj.written = sk.len; fj.total = tf.tsize;
+  lcd_progress(sk.len, tf.tsize);
   for (uint32_t i = 0; i < tf.in_buf - n; i++) buf[i] = buf[n + i];
   tf.in_buf -= n;
   if (tf.in_buf && tf.last) return tf_sink();           // (the end, with more than 64 KiB gathered)
@@ -908,13 +916,16 @@ static int tftp_to_flash(const char *name, uint32_t base, int bootimg) {
   sk.pos = bootimg ? SF_DATA : base; sk.erased_to = sk.pos & ~0xffffu; sk.sum = 0; sk.len = 0;
   sk.limit = bootimg ? SF_KERNEL : base < 0x800000u ? 0x800000u : 0x2000000u;   // boot image, kernel, the rest
   img_len = 0;                                          // (the memory's start is the buffer)
+  { const char *b = name; for (const char *q = name; *q; q++) if (*q == '/') b = q + 1;
+    lcd_job("FLASH UPDATE", b); }
   tf_want_sink = 1; int bad = tftp_get(name, DDR_BASE); tf_want_sink = 0;
-  if (bad) { puts_("  NOT written whole\n"); return 0; }
+  if (bad) { lcd_result(0); puts_("  NOT written whole\n"); return 0; }
   if (bootimg) {
     uint8_t h[12];
     for (int i = 0; i < 4; i++) { h[i] = SF_MAGIC >> (8 * i); h[4 + i] = sk.len >> (8 * i); h[8 + i] = sk.sum >> (8 * i); }
     sf_program(0, h, 12);
   }
+  lcd_result(1);
   puts_("  in the flash at 0x"); puthex(bootimg ? 0 : base, 8); puts_(", read back and compared\n");
   return 1;
 }
@@ -1118,6 +1129,32 @@ static void lcd_text(int x, int y, const char *s, uint16_t fg) {
     for (int r = 0; r < 8; r++)
       for (int c = 0; c < 8; c++) LCD16(x + c, y + r) = (font8x8[(*s - 32) & 127][r] >> c & 1) ? fg : 0;
 }
+// A flash write on the LCD: what it is, a bar from 0 to 100 % and the figure; then how it ended.
+static void lcd_job(const char *what, const char *name) {
+  char n[20]; int i = 0;
+  for (int k = 0; k < LCD_W * LCD_H / 4; k++) REG64(LCD_FB + 8 * k) = 0;
+  for (; i < 19 && name[i]; i++) n[i] = name[i];
+  n[i] = 0;
+  lcd_text(4, 8, what, 0xffe0); lcd_text(4, 24, n, 0x07ff);
+  for (int x = 3; x < 157; x++) { LCD16(x, 51) = 0xffff; LCD16(x, 68) = 0xffff; }
+  for (int y = 51; y <= 68; y++) { LCD16(3, y) = 0xffff; LCD16(156, y) = 0xffff; }
+  lcd_progress(0, 0);
+}
+static void lcd_progress(uint32_t done, uint32_t total) {
+  char t[12]; int i = 0;
+  uint32_t v = total ? (uint32_t)((uint64_t)done * 100 / total) : done >> 10;   // per cent, or KiB if the length is not known
+  if (total && v > 100) v = 100;
+  uint32_t w = total ? 150 * v / 100 : 0;
+  for (uint32_t x = 0; x < 150; x++) { uint16_t c = x < w ? 0x07e0 : 0; for (int y = 54; y <= 65; y++) LCD16(5 + x, y) = c; }
+  char d[8]; int k = 0;
+  do d[k++] = '0' + v % 10; while (v /= 10);
+  while (k) t[i++] = d[--k];
+  if (total) t[i++] = '%'; else { t[i++] = ' '; t[i++] = 'K'; t[i++] = 'B'; }
+  while (i < 9) t[i++] = ' ';
+  t[i] = 0;
+  lcd_text(4, 78, t, 0xffff);
+}
+static void lcd_result(int ok) { lcd_text(4, 100, ok ? "DONE, verified    " : "FAILED            ", ok ? 0x07e0 : 0xf800); }
 static void lcd_screen(void) {
   static const uint16_t bar[8] = { 0xffff, 0xffe0, 0x07ff, 0x07e0, 0xf81f, 0xf800, 0x001f, 0x0000 };
   char b[15] = "build ";
