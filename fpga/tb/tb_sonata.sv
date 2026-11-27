@@ -172,7 +172,7 @@ module tb;
   // ---------------------------------------------------------------- console, from the pin
   string line = "";
   int frame_errors = 0, chars = 0, prompts = 0;
-  bit passed = 0, failed = 0, eth_ok = 0;
+  bit passed = 0, failed = 0, eth_ok = 0, fl_wr_ok = 0, fl_rd_ok = 0, fl_jump = 0;
   realtime t_first = 0;
   reg [7:0] ch;
   always @(negedge uart_tx) begin
@@ -188,6 +188,9 @@ module tb;
     if (line == "  Ethernet controller: OK") eth_ok = 1;
     if (line == "  LCD frame buffer: OK") lcd_fb_ok = 1;
     if (line == "  SD host registers: OK, interrupt OK, a card is in the slot") sd_rep_ok = 1;
+    if (line == "  read back: sum OK") fl_wr_ok = 1;                                    // +flashtest: 'W' ...
+    if (line.len() > 26 && line.substr(0, 25) == "  700 bytes from the flash" && line.substr(line.len() - 6, line.len() - 1) == "sum OK") fl_rd_ok = 1;   // ... 'b'
+    if (line.len() > 10 && line.substr(0, 9) == "jumping to") fl_jump = 1;
     if (line == $sformatf("  SD block 0: checksum %08x, signature 55aa", sd_sum0())) sd_sum_seen = 1;
     if (line == "  SD write test: OK") sd_wr_ok = 1;
     if (line == "> ") prompts++;
@@ -231,7 +234,10 @@ module tb;
           wait (prompts == 2); #(2 * BIT) send("F");
           wait (prompts == 3); #(2 * BIT) send("W");
           wait (prompts == 4); #(2 * BIT) send("b");
-          wait (0);
+          wait (fl_jump);          // (what was written is not a program: it is entered, traps, and the monitor starts again)
+          $display("\n@@ flashtest: %s (written and read back %s, read from the flash to be started %s; at %0.1f ms)",
+                   (fl_wr_ok && fl_rd_ok && frame_errors == 0) ? "PASS" : "FAIL", fl_wr_ok ? "OK" : "FAILED", fl_rd_ok ? "OK" : "FAILED", $realtime / 1.0e6);
+          #(20 * BIT) $finish;
         end
         if ($test$plusargs("lcdtest")) begin     // +lcdtest: see the LCD model above
           automatic int e_init, e_pix = 0, e_pat = 0, f0;
