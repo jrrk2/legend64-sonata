@@ -957,6 +957,7 @@ static void net_job(void) {
       lcd_progress(1, 1); lcd_result(ok); putch('\n');
     } else puts_("  not the flash this was written for: nothing erased\n");
 #endif
+    fj.state = ok ? 2 : 3;
   } else {
 #ifdef SONATA_NO_FLASH_WRITE
     ok = 0;
