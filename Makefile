@@ -23,6 +23,8 @@ SONATA_NAME ?= sonata50
 SONATA_ID   ?= 50a75d03
 SONATA_ARGS ?= 50 32 16 98.4375 3 8FE7 $(SONATA_ID) 11
 SONATA_BAUD ?= 1000000
+# the SD card's clock: the hardware can make 25 MHz, but on the board writes fail there (reads do not); at 12.5 MHz both work
+SONATA_SD_HZ ?= 12500000
 # the board: the machine its JTAG is on ("local" for this one), its address, where the TFTP server's files are
 SONATA_HOST ?= 192.168.1.106
 SONATA_IP   ?= 192.168.1.240
@@ -63,7 +65,7 @@ sonata-bitstream: sonata-monitor
 sonata-linux: sonata-check
 	cd linux && ./build-opensbi-sonata.sh
 	cd linux && XIP=1 ROOT=cramfs NET=1 FB=1 SD=1 NFS=1 ./build-kernel-sonata.sh
-	cd linux && FLASH=1 ./build-sonata-sd-image.sh
+	cd linux && DTS_DEFS=-DSONATA_SD_HZ=$(SONATA_SD_HZ) FLASH=1 ./build-sonata-sd-image.sh
 	cd linux && NET=1 SSH=1 SD=1 ./build-rootfs-sonata.sh
 	python3 scripts/mkcramfs_xip.py $(O)/rootfs-sonata $(ROOT)
 
