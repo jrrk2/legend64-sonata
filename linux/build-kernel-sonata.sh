@@ -18,7 +18,9 @@ n=${NET:+-net}
 # FBCON=1 (implies FB=1): a text console on it as well (kernel/sonata-fbcon.fragment). Results and build directory
 # carry -fb or -fbcon; nothing is patched
 fb=${FB:+-fb}; [ -n "${FBCON:-}" ] && fb=-fbcon
-src=$main/kernel/src/linux-$KVER; build=$here/kernel/build-sonata$x$n$fb
+# NFS=1 (with NET=1): the NFS client, version 3 (kernel/sonata-nfs.fragment); results and build directory carry -nfs
+nf=${NFS:+-nfs}
+src=$main/kernel/src/linux-$KVER; build=$here/kernel/build-sonata$x$n$fb$nf
 patches=(); [ -n "$x" ] && patches+=("$here/kernel/patches/sonata-xip.patch"); [ -n "$n" ] && patches+=("$here/kernel/patches/sonata-net.patch")
 if [ ${#patches[@]} -gt 0 ]; then
     # mainline does not run in place in 8 MiB as it is (kernel/patches/sonata-xip.patch), and has no driver for the
@@ -60,6 +62,7 @@ fi
 [ -n "$n" ] && cat "$here/kernel/sonata-net.fragment" >> "$build/fragment"
 [ -n "$fb" ] && cat "$here/kernel/sonata-fb.fragment" >> "$build/fragment"
 [ "$fb" = -fbcon ] && cat "$here/kernel/sonata-fbcon.fragment" >> "$build/fragment"
+[ -n "$nf" ] && cat "$here/kernel/sonata-nfs.fragment" >> "$build/fragment"
 # The kernel in place with the network in it does not link with this binutils (2.46) as it is: "relocation truncated
 # to fit: R_RISCV_RVC_JUMP" -- a tail call the linker had shortened to a two-byte jump ends up out of its reach.
 # Compiled without linker relaxation it links (the text, which is in the flash, grows by a few per cent).
@@ -68,7 +71,7 @@ mk() { make -C "$src" O="$build" ARCH=riscv CROSS_COMPILE=riscv64-linux-gnu- "${
 mk KCONFIG_ALLCONFIG="$build/fragment" allnoconfig > /dev/null
 img=Image; [ -n "${XIP:-}" ] && img=xipImage
 mk -j"$JOBS" $img
-v=${x#-xip}$n$fb; cp "$build/arch/riscv/boot/$img" "$here/out/$img-sonata$v"; cp "$build/.config" "$here/out/kernel-sonata$x$n$fb.config"
+v=${x#-xip}$n$fb$nf; cp "$build/arch/riscv/boot/$img" "$here/out/$img-sonata$v"; cp "$build/.config" "$here/out/kernel-sonata$x$n$fb$nf.config"
 # What goes into the flash for the kernel that runs in place: the image, and a second copy of its initialised data
 # where the data is LINKED (the image's start plus the distance from _start to _sdata). Before the MMU is on the
 # kernel reads some variables at their linked distance from the code it is running in the flash (not all are

@@ -1,0 +1,13 @@
+# The NFS client on the Sonata (NFS=1, with NET=1): version 3 over TCP or UDP, so that a directory of the
+# workstation's can be mounted and programs copied or run from it while the system is up. No locking daemon is in
+# the root filesystem: mount with -o nolock. The kernel does the mount protocol itself when it is given the
+# server's address in the options:
+#   mount -t nfs -o nolock,vers=3,addr=192.168.1.176 192.168.1.176:/srv/nfs/fable64 /mnt
+CONFIG_NETWORK_FILESYSTEMS=y
+CONFIG_NFS_FS=y
+CONFIG_NFS_V3=y
+# CONFIG_NFS_V2 is not set
+# CONFIG_NFS_V4 is not set
+# CONFIG_NFS_FSCACHE is not set
+# CONFIG_NFSD is not set
+CONFIG_FILE_LOCKING=y
