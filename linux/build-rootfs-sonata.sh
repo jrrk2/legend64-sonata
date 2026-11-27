@@ -7,8 +7,8 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 deb=${DEBROOT:-/srv/nfs/fable64}
-main=${LINUX_MAIN:-/home/jonathan/riscv/linux}
-export PATH=$main/tools/root/usr/bin:$PATH LD_LIBRARY_PATH=$main/tools/root/usr/lib/x86_64-linux-gnu
+main=${LINUX_MAIN:-$here}       # (its tools/root has riscv64-linux-gnu-readelf; else the one in PATH)
+[ -d "$main/tools/root" ] && export PATH=$main/tools/root/usr/bin:$PATH LD_LIBRARY_PATH=$main/tools/root/usr/lib/x86_64-linux-gnu
 PROGS=${PROGS:-usr/bin/bash usr/bin/dash usr/bin/ls usr/bin/cat usr/bin/cp usr/bin/mv usr/bin/rm usr/bin/mkdir usr/bin/ln
   usr/bin/echo usr/bin/sleep usr/bin/uname usr/bin/df usr/bin/free usr/bin/ps usr/bin/top usr/bin/dmesg usr/bin/mount
   usr/bin/umount usr/bin/grep usr/bin/sed usr/bin/head usr/bin/tail usr/bin/wc usr/bin/sort usr/bin/date usr/bin/stty

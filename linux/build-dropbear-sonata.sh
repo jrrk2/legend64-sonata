@@ -12,7 +12,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 VER=2026.94; SHA=e098034a843699200c8c977a991fff73159735bf795d5f72ef672c41a6b1ae81
 tar=$here/tools-src/dropbear-dl/dropbear-$VER.tar.bz2
 echo "$SHA  $tar" | sha256sum -c - > /dev/null
-T=${LINUX_MAIN:-/home/jonathan/riscv/linux}/tools/root
+T=${LINUX_MAIN:-$here}/tools/root
 export PATH=$T/usr/bin:$PATH LD_LIBRARY_PATH=$T/usr/lib/x86_64-linux-gnu
 b=$here/kernel/build-dropbear; rm -rf "$b"; mkdir -p "$b/target" "$b/host" "$here/out/dropbear"
 opts=(--disable-zlib --disable-wtmp --disable-lastlog --disable-utmp --disable-utmpx --disable-wtmpx --disable-pututline

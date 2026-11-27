@@ -17,3 +17,10 @@
 __pycache__/
 *.pyc
 /linux/opensbi-build/
+/local.mk
+/linux/dl/
+/linux/kernel/src/
+/linux/kernel/src-sonata*/
+/linux/kernel/build-*/
+/linux/opensbi-build*/
+/linux/tools-src/

@@ -6,15 +6,17 @@
 #                       and boot image over Ethernet (the monitor fetches them by TFTP), a reset, and a wait until
 #                       the system answers on its SSH port
 #   make sonata-erase   the board's whole flash erased (to try sonata-flash as on a new board)
-# What is not in the repository, and where this machine has it (each a variable):
-VIVADO      ?= /opt/Xilinx/Vivado/2020.2/bin/vivado
-# bare-metal GCC, for the monitor
-ELF         ?= /home/jonathan/riscv/tools/root/usr/bin/riscv64-unknown-elf-
-# dtc
-TOOLS_ROOT  ?= /home/jonathan/riscv/tools/root
-# kernel/src/linux-6.18.64 and tools/root (the riscv64-linux-gnu GCC): see linux/README.md
-LINUX_MAIN  ?= /home/jonathan/riscv/linux
-# a Debian trixie riscv64 root (with the dropbear-bin package): the programs are taken from it
+# What is not in the repository. By default: Vivado and the two GCCs (riscv64-unknown-elf- for the monitor,
+# riscv64-linux-gnu- for Linux) and dtc are those in PATH; the kernel source is fetched from kernel.org into linux/;
+# the programs of the root filesystem come from a Debian trixie riscv64 root at DEBROOT (with the dropbear-bin
+# package installed in it). A file local.mk beside this one, if there is one, sets them for a machine: VIVADO, ELF,
+# TOOLS_ROOT (a directory with usr/bin/dtc), LINUX_MAIN (a linux/ directory that has kernel/src and tools/root),
+# DEBROOT, and the board's variables below.
+-include local.mk
+VIVADO      ?= $(shell command -v vivado || ls -d /opt/Xilinx/Vivado/*/bin/vivado 2>/dev/null | tail -1)
+ELF         ?= riscv64-unknown-elf-
+TOOLS_ROOT  ?=
+LINUX_MAIN  ?= $(CURDIR)/linux
 DEBROOT     ?= /srv/nfs/fable64
 # the build: name and identifier of the bitstream, and the HyperRAM settings that this board runs with
 SONATA_NAME ?= sonata50
@@ -43,9 +45,11 @@ sonata: sonata-check sonata-monitor sonata-bitstream sonata-linux
 	@ls -l $(BIT) $(KERNEL) $(BOOT) $(ROOT)
 
 sonata-check:
-	@for f in $(VIVADO) $(ELF)gcc $(TOOLS_ROOT)/usr/bin/dtc $(LINUX_MAIN)/tools/root/usr/bin/riscv64-linux-gnu-gcc \
-	          $(LINUX_MAIN)/kernel/src/linux-6.18.64/Makefile $(DEBROOT)/usr/bin/bash $(DEBROOT)/usr/sbin/dropbear; do \
-	    [ -e $$f ] || { echo "missing: $$f (see the variables at the top of the Makefile)"; exit 1; }; done
+	@[ -x "$(VIVADO)" ] || { echo "no Vivado: set VIVADO (local.mk)"; exit 1; }
+	@command -v $(ELF)gcc > /dev/null || { echo "no $(ELF)gcc: set ELF (local.mk)"; exit 1; }
+	@[ -x "$(TOOLS_ROOT)/usr/bin/dtc" ] || command -v dtc > /dev/null || { echo "no dtc: install it or set TOOLS_ROOT (local.mk)"; exit 1; }
+	@[ -x $(LINUX_MAIN)/tools/root/usr/bin/riscv64-linux-gnu-gcc ] || command -v riscv64-linux-gnu-gcc > /dev/null || { echo "no riscv64-linux-gnu-gcc: install it or set LINUX_MAIN (local.mk)"; exit 1; }
+	@[ -x $(DEBROOT)/usr/bin/bash ] && [ -x $(DEBROOT)/usr/sbin/dropbear ] || { echo "no Debian riscv64 root with dropbear-bin at $(DEBROOT): set DEBROOT (local.mk)"; exit 1; }
 	@[ -f third_party/opensbi/Makefile ] || git submodule update --init third_party/opensbi
 
 sonata-monitor:

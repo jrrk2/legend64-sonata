@@ -4,11 +4,20 @@
 # checkout's linux/kernel/src, never written), config = allnoconfig + kernel/sonata.fragment, the busybox initramfs
 # built into the image. Out of tree in kernel/build-sonata; result out/Image-sonata.
 #   NET=1: with Ethernet (the KSZ8851 on SPI); see below
-#   LINUX_MAIN: the linux/ directory that holds kernel/src, tools/ and initramfs/root (default /home/jonathan/riscv/linux)
+#   LINUX_MAIN: the linux/ directory that holds kernel/src, and tools/root and initramfs/root if there are such
+#               (default: this one). The kernel source is fetched from kernel.org into it if it is not there; the
+#               compiler is tools/root's if that exists, else the riscv64-linux-gnu-gcc in PATH.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-main=${LINUX_MAIN:-/home/jonathan/riscv/linux}
+main=${LINUX_MAIN:-$here}
 KVER=6.18.64; JOBS=${JOBS:-8}
+if [ ! -d "$main/kernel/src/linux-$KVER" ]; then      # as build-kernel.sh fetches it
+    KSHA=020d45510c539972e6f14c5c71566878d3b7ef56fb082b3e09134f2ebaade562   # from kernel.org sha256sums.asc
+    mkdir -p "$main/dl" "$main/kernel/src"; tarball=$main/dl/linux-$KVER.tar.xz
+    [ -f "$tarball" ] || curl -fL -o "$tarball" "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$KVER.tar.xz"
+    echo "$KSHA  $tarball" | sha256sum -c -
+    tar -C "$main/kernel/src" -xf "$tarball"
+fi
 # XIP=1: the execute-in-place kernel (kernel/sonata-xip.fragment added; result out/xipImage-sonata)
 x=${XIP:+-xip}; [ "${ROOT:-}" = cramfs ] && x=$x-cramfs
 # NET=1: Ethernet (kernel/sonata-net.fragment, kernel/patches/sonata-net.patch and the drivers in drivers/sonata-net/);
@@ -44,14 +53,19 @@ if [ ${#patches[@]} -gt 0 ]; then
     rm -f "$stamp.new"
     src=$psrc
 fi
-export PATH=$main/tools/root/usr/bin:$PATH
-export LD_LIBRARY_PATH=$main/tools/root/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+if [ -d "$main/tools/root" ]; then
+  export PATH=$main/tools/root/usr/bin:$PATH
+  export LD_LIBRARY_PATH=$main/tools/root/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+fi
 mkdir -p "$build" "$here/out"
 # the initramfs: the bring-up one, with an init that does not try the network
+# (not with ROOT=cramfs, where the root is in the flash; it needs initramfs/root, which build-initramfs.sh makes)
+if [ "${ROOT:-}" != cramfs ]; then
 root=$build/initramfs-root; rm -rf "$root"; cp -a "$main/initramfs/root" "$root"
 install -m 755 "$here/initramfs/init-sonata" "$root/init"; echo sonata > "$root/etc/hostname"
 install -m 755 "$here/initramfs/fbtest" "$root/bin/fbtest"
 (cd "$root" && find . | LC_ALL=C sort | cpio --quiet -o -H newc -R 0:0) > "$build/initramfs.cpio"
+fi
 sed "s|@INITRAMFS@|$build/initramfs.cpio|" "$here/kernel/sonata.fragment" > "$build/fragment"
 [ -n "${XIP:-}" ] && cat "$here/kernel/sonata-xip.fragment" >> "$build/fragment"
 # ROOT=cramfs (with XIP=1): no initramfs; the root is a cramfs in the flash (kernel/sonata-cramfs.fragment)

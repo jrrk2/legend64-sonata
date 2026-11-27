@@ -6,7 +6,7 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 main=${LINUX_MAIN:-$here}; src=${OPENSBI_SRC:-$here/../third_party/opensbi}   # (the submodule, checked out)
-export PATH=$main/tools/root/usr/bin:$PATH LD_LIBRARY_PATH=$main/tools/root/usr/lib/x86_64-linux-gnu
+[ -d "$main/tools/root" ] && export PATH=$main/tools/root/usr/bin:$PATH LD_LIBRARY_PATH=$main/tools/root/usr/lib/x86_64-linux-gnu
 rm -rf "$here/opensbi-build-sonata-xip"; mkdir -p "$here/out"   # (a changed address is not noticed by its make)
 make -C "$src" O="$here/opensbi-build-sonata-xip" PLATFORM=generic CROSS_COMPILE=riscv64-linux-gnu- \
      FW_PAYLOAD=n FW_DYNAMIC=n FW_TEXT_START=0x80780000 FW_JUMP_ADDR=0x60200000 FW_JUMP_FDT_ADDR=0x80770000 -j"${JOBS:-8}" > /dev/null

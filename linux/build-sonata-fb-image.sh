@@ -19,20 +19,20 @@
 #   DTS_DEFS: more -D for the device tree (the simulation and QEMU: -DTIMEBASE_HZ=...)
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-T=${TOOLS_ROOT:-/home/jonathan/riscv/tools/root}
+T=${TOOLS_ROOT:-}; dtc=dtc; [ -n "$T" ] && [ -x "$T/usr/bin/dtc" ] && dtc="$dtc"   # (TOOLS_ROOT's, else the one in PATH)
 sbi=${OPENSBI:-$here/out/fw_jump-sonata.bin}
 v=fb; args=(-DSONATA_FB); [ -n "${FBCON:-}" ] && { v=fbcon; args+=(-DSONATA_FBCON); }
 if [ -n "${FLASH:-}" ]; then
     con=; [ $v = fbcon ] && con="console=tty0 "
     args+=(-DSONATA_NET -DBOOTARGS="\"${BOOTARGS:-${con}console=ttyS0,115200 earlycon root=mtd:rootfs rootfstype=cramfs ro init=/init}\"")
     cpp -nostdinc -undef -x assembler-with-cpp -P "${args[@]}" ${DTS_DEFS:-} "$here/dts/legend64-sonata.dts" \
-      | env LD_LIBRARY_PATH=$T/usr/lib/x86_64-linux-gnu $T/usr/bin/dtc -I dts -O dtb -o "$here/out/legend64-sonata-cramfs-net-$v.dtb" -
+      | $dtc -I dts -O dtb -o "$here/out/legend64-sonata-cramfs-net-$v.dtb" -
     exec python3 "$here/../scripts/mkboot.py" "$here/out/sonata-cramfs-net-$v-boot.img" 80770000 80780000 80770000 \
         "$here/out/legend64-sonata-cramfs-net-$v.dtb@0" "${OPENSBI:-$here/out/fw_jump-sonata-xip.bin}@10000"
 fi
 [ -n "${BOOTARGS:-}" ] && args+=(-DBOOTARGS="\"$BOOTARGS\"")
 cpp -nostdinc -undef -x assembler-with-cpp -P "${args[@]}" ${DTS_DEFS:-} "$here/dts/legend64-sonata.dts" \
-  | env LD_LIBRARY_PATH=$T/usr/lib/x86_64-linux-gnu $T/usr/bin/dtc -I dts -O dtb -o "$here/out/legend64-sonata-$v.dtb" -
+  | $dtc -I dts -O dtb -o "$here/out/legend64-sonata-$v.dtb" -
 python3 - "$sbi" "$here/out/legend64-sonata-$v.dtb" "$here/out/Image-sonata-$v" "$here/out/sonata-$v-boot.img" <<'PY'
 import sys
 sbi, dtb, img = (open(f, 'rb').read() for f in sys.argv[1:4])
