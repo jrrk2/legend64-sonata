@@ -67,3 +67,16 @@ set_property -dict { PACKAGE_PIN R3  IOSTANDARD LVCMOS33 } [get_ports lcd_copi]
 set_property -dict { PACKAGE_PIN R5  IOSTANDARD LVCMOS33 } [get_ports lcd_clk]
 set_property -dict { PACKAGE_PIN P5  IOSTANDARD LVCMOS33 } [get_ports lcd_cs]
 set_property -dict { PACKAGE_PIN N5  IOSTANDARD LVCMOS33 } [get_ports lcd_backlight]
+
+## the microSD slot (pins_sonata.xdc of sonata-system; the data sheet's pull-ups on the command and data lines
+## are added here to whatever the board has; card detect is in the 1.8 V bank, low with a card in the slot)
+set_property -dict { PACKAGE_PIN U6  IOSTANDARD LVCMOS33 } [get_ports microsd_clk]
+set_property -dict { PACKAGE_PIN V4  IOSTANDARD LVCMOS33 PULLUP TRUE } [get_ports microsd_dat0]
+set_property -dict { PACKAGE_PIN R7  IOSTANDARD LVCMOS33 PULLUP TRUE } [get_ports microsd_dat1]
+set_property -dict { PACKAGE_PIN V5  IOSTANDARD LVCMOS33 PULLUP TRUE } [get_ports microsd_dat2]
+set_property -dict { PACKAGE_PIN T8  IOSTANDARD LVCMOS33 PULLUP TRUE } [get_ports microsd_dat3]
+set_property -dict { PACKAGE_PIN R8  IOSTANDARD LVCMOS33 PULLUP TRUE } [get_ports microsd_cmd]
+set_property -dict { PACKAGE_PIN B3  IOSTANDARD LVCMOS18 PULLUP TRUE } [get_ports microsd_det]
+## the registers on the card's lines in the pads (as LiteX's own I/O for this core does): the clock, the data
+## out and the data in then have the same, shortest, delays
+set_property IOB TRUE [get_ports {microsd_clk microsd_cmd microsd_dat0 microsd_dat1 microsd_dat2 microsd_dat3}]

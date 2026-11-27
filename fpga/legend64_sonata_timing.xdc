@@ -63,3 +63,8 @@ if {$N_CROSS > 1} {
 
 # the LCD: SPI at a quarter of the core clock at most (12.5 MHz), data changed half an SPI period from the edge that takes it
 set_false_path -to [get_ports {lcd_rst lcd_dc lcd_copi lcd_clk lcd_cs lcd_backlight}]
+
+# the SD card: registers in the pads, the card's clock 25 MHz at most, data changed half a card clock from the edge that takes it;
+# card detect goes through a synchroniser
+set_false_path -to [get_ports {microsd_clk microsd_cmd microsd_dat0 microsd_dat1 microsd_dat2 microsd_dat3}]
+set_false_path -from [get_ports {microsd_cmd microsd_dat0 microsd_dat1 microsd_dat2 microsd_dat3 microsd_det}]

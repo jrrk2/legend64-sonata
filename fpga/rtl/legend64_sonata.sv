@@ -72,7 +72,16 @@ module legend64_sonata_sys #(
     output wire        lcd_copi,
     output wire        lcd_clk,
     output wire        lcd_cs,
-    output wire        lcd_backlight
+    output wire        lcd_backlight,
+    // the microSD slot (LiteSDCard, legend_sd.sv): native SD mode; card detect is low with a card in the slot
+    output wire        sd_clk,
+    output wire        sd_cmd_o,
+    output wire        sd_cmd_oe,
+    input  wire        sd_cmd_i,
+    output wire [3:0]  sd_dat_o,
+    output wire        sd_dat_oe,
+    input  wire [3:0]  sd_dat_i,
+    input  wire        sd_cd_n
 );
   localparam int MEM_ADDR_BITS = 23;     // 8 MiB
   localparam int          ROM_BITS = 25;             // the serial flash, 32 MiB, read-only at ROM_BASE
@@ -147,8 +156,25 @@ module legend64_sonata_sys #(
   wire [7:0]   dcsr_be;
   wire [63:0]  dcsr_wdata64, fb_q;
   wire         fb_sel = dcsr_addr[13:12] != 2'b00;
+  // ---- the SD card host (legend_sd.sv): 0x4000_f000..0x4000_ffff, the last 4 KiB of what is the frame buffer's
+  // here (fb_sel covers it, so the registers below do not see it; the frame buffer is kept out by fb_ack).
+  // Its interrupt is PLIC source 4; its DMA is the SoC's device port into the cache.
+  wire         sd_sel = dcsr_addr[13:10] == 4'b1111;
+  wire         sd_ack, sd_irq, sd_x_req, sd_x_we, sd_x_gnt, sd_x_rvalid;
+  wire [63:0]  sd_q, sd_x_wdata, sd_x_rdata;
+  wire [29:0]  sd_x_addr;
+  wire [7:0]   sd_x_be;
+  legend_sd u_sd (
+      .clk(clk), .rst(rst),
+      .req(soc_dcsr_req && sd_sel), .we(dcsr_we), .addr(dcsr_addr[9:1]), .be(dcsr_be), .wdata(dcsr_wdata64),
+      .ack(sd_ack), .rdata(sd_q), .irq(sd_irq),
+      .x_req(sd_x_req), .x_we(sd_x_we), .x_addr(sd_x_addr), .x_wdata(sd_x_wdata), .x_be(sd_x_be),
+      .x_gnt(sd_x_gnt), .x_rvalid(sd_x_rvalid), .x_rdata(sd_x_rdata),
+      .sd_clk(sd_clk), .sd_cmd_o(sd_cmd_o), .sd_cmd_oe(sd_cmd_oe), .sd_cmd_i(sd_cmd_i),
+      .sd_dat_o(sd_dat_o), .sd_dat_oe(sd_dat_oe), .sd_dat_i(sd_dat_i), .sd_cd_n(sd_cd_n));
+  // ---- (end of the SD card host)
   assign dcsr_req = soc_dcsr_req && !fb_sel;
-  assign fb_ack   = soc_dcsr_req && fb_sel;
+  assign fb_ack   = soc_dcsr_req && fb_sel && !sd_sel;
   legend_lcdfb #(.CLK_HZ(CLK_HZ), .MS_CYCLES(LCD_MS_CYCLES)) u_lcdfb (
       .clk(clk), .rst(rst),
       .addr({dcsr_addr[13:12] - 2'b01, dcsr_addr[11:1]}), .we(fb_ack && dcsr_we ? dcsr_be : 8'h00),
@@ -241,8 +267,11 @@ module legend64_sonata_sys #(
       .mem_req(mem_req), .mem_we(mem_we), .mem_addr(mem_addr), .mem_wdata(mem_wdata),
       .mem_ack(mem_ack), .mem_rdata(mem_rdata),
       .dcsr_req(soc_dcsr_req), .dcsr_we(dcsr_we), .dcsr_addr(dcsr_addr), .dcsr_wdata(dcsr_wdata),
-      .dcsr_ack(dcsr_ack || fb_ack), .dcsr_rdata(fb_sel ? fb_q[31:0] : dcsr_rdata),
-      .dcsr_be(dcsr_be), .dcsr_wdata64(dcsr_wdata64), .dcsr_wide(fb_sel), .dcsr_rdata_hi(fb_q[63:32]),
+      .dcsr_ack(dcsr_ack || fb_ack || sd_ack), .dcsr_rdata(sd_sel ? sd_q[31:0] : fb_sel ? fb_q[31:0] : dcsr_rdata),
+      .dcsr_be(dcsr_be), .dcsr_wdata64(dcsr_wdata64), .dcsr_wide(fb_sel), .dcsr_rdata_hi(sd_sel ? sd_q[63:32] : fb_q[63:32]),
+      .ext_irq2(sd_irq),
+      .x_req(sd_x_req), .x_we(sd_x_we), .x_addr(sd_x_addr), .x_wdata(sd_x_wdata), .x_be(sd_x_be),
+      .x_gnt(sd_x_gnt), .x_rvalid(sd_x_rvalid), .x_rdata(sd_x_rdata),
       .uart_tx(uart_tx), .uart_rx(uart_rx), .led(led), .dip(8'h00), .btn(5'h00),
       .ext_irq(eth_irq),
       // the VC707's MAC is not used: its clocks are this clock, its streams idle
@@ -296,6 +325,14 @@ module legend64_sonata #(
     output wire        lcd_clk,
     output wire        lcd_cs,
     output wire        lcd_backlight,
+    // the microSD slot
+    output wire        microsd_clk,
+    inout  wire        microsd_cmd,
+    inout  wire        microsd_dat0,
+    inout  wire        microsd_dat1,
+    inout  wire        microsd_dat2,
+    inout  wire        microsd_dat3,
+    input  wire        microsd_det,
     inout  wire [7:0]  hyperram_dq,
     inout  wire        hyperram_rwds,
     output wire        hyperram_ckp,
@@ -363,6 +400,8 @@ module legend64_sonata #(
   // ------------------------------------------------------------------ the system
   wire [3:0] fl_dq_o, fl_dq_i;
   wire       fl_dq_oe;
+  wire [3:0] sd_dat_o, sd_dat_i;
+  wire       sd_cmd_o, sd_cmd_oe, sd_cmd_i, sd_dat_oe;
   wire [7:0] soc_led;
   wire       hr_ready, hr_fault;
   legend64_sonata_sys #(.CLK_HZ(CLK_HZ), .REF_HZ(25_000_000), .BAUD(BAUD), .BUILD_ID(BUILD_ID),
@@ -377,8 +416,15 @@ module legend64_sonata #(
       .eth_sck(ethmac_sclk), .eth_cs_n(ethmac_cs), .eth_mosi(ethmac_copi), .eth_miso(ethmac_cipo),
       .eth_rst_n(ethmac_rst), .eth_int_n(ethmac_intr),
       .lcd_rst(lcd_rst), .lcd_dc(lcd_dc), .lcd_copi(lcd_copi), .lcd_clk(lcd_clk), .lcd_cs(lcd_cs),
-      .lcd_backlight(lcd_backlight)
+      .lcd_backlight(lcd_backlight),
+      .sd_clk(microsd_clk), .sd_cmd_o(sd_cmd_o), .sd_cmd_oe(sd_cmd_oe), .sd_cmd_i(sd_cmd_i),
+      .sd_dat_o(sd_dat_o), .sd_dat_oe(sd_dat_oe), .sd_dat_i(sd_dat_i), .sd_cd_n(microsd_det)
   );
+  IOBUF u_iobuf_sdcmd (.IO(microsd_cmd),  .I(sd_cmd_o),    .T(!sd_cmd_oe), .O(sd_cmd_i));
+  IOBUF u_iobuf_sdd0  (.IO(microsd_dat0), .I(sd_dat_o[0]), .T(!sd_dat_oe), .O(sd_dat_i[0]));
+  IOBUF u_iobuf_sdd1  (.IO(microsd_dat1), .I(sd_dat_o[1]), .T(!sd_dat_oe), .O(sd_dat_i[1]));
+  IOBUF u_iobuf_sdd2  (.IO(microsd_dat2), .I(sd_dat_o[2]), .T(!sd_dat_oe), .O(sd_dat_i[2]));
+  IOBUF u_iobuf_sdd3  (.IO(microsd_dat3), .I(sd_dat_o[3]), .T(!sd_dat_oe), .O(sd_dat_i[3]));
   IOBUF u_iobuf_fl0 (.IO(appspi_d0), .I(fl_dq_o[0]), .T(!fl_dq_oe), .O(fl_dq_i[0]));
   IOBUF u_iobuf_fl2 (.IO(appspi_d2), .I(fl_dq_o[2]), .T(!fl_dq_oe), .O(fl_dq_i[2]));
   IOBUF u_iobuf_fl3 (.IO(appspi_d3), .I(fl_dq_o[3]), .T(!fl_dq_oe), .O(fl_dq_i[3]));
