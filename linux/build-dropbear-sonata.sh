@@ -34,8 +34,25 @@ cat > "$b/target/localoptions.h" <<'H'
 H
 # the byte swaps GCC leaves as calls: this compiler's libgcc has them as rev8 (Zbb). Ours are linked first; at -O0,
 # or GCC sees a byte swap in them and makes them call themselves.
-printf '%s\n' 'unsigned int __bswapsi2(unsigned int x) { unsigned int r = 0; for (int i = 0; i < 4; i++) { r = r << 8 | (x & 255); x >>= 8; } return r; }' \
-  'unsigned long __bswapdi2(unsigned long x) { unsigned long r = 0; for (int i = 0; i < 8; i++) { r = r << 8 | (x & 255); x >>= 8; } return r; }' > "$b/bswap.c"
+cat > "$b/bswap.c" <<'C'
+unsigned int __bswapsi2(unsigned int x) { unsigned int r = 0; for (int i = 0; i < 4; i++) { r = r << 8 | (x & 255); x >>= 8; } return r; }
+unsigned long __bswapdi2(unsigned long x) { unsigned long r = 0; for (int i = 0; i < 8; i++) { r = r << 8 | (x & 255); x >>= 8; } return r; }
+/* 128 by 128 bits, unsigned (the big-number code's digit division): libgcc's has Zba and Zcb in it. Bit by bit,
+   in 64-bit halves so that nothing here calls libgcc in its turn. */
+typedef unsigned long u64;
+unsigned __int128 __udivti3(unsigned __int128 n, unsigned __int128 d) {
+  u64 nh = (u64)(n >> 64), nl = (u64)n, dh = (u64)(d >> 64), dl = (u64)d, qh = 0, ql = 0, rh = 0, rl = 0;
+  for (int i = 127; i >= 0; i--) {
+    u64 bit = i >= 64 ? (nh >> (i - 64)) & 1 : (nl >> i) & 1;
+    rh = rh << 1 | rl >> 63; rl = rl << 1 | bit;
+    if (rh > dh || (rh == dh && rl >= dl)) {
+      u64 t = rl - dl; rh = rh - dh - (rl < dl); rl = t;
+      if (i >= 64) qh |= 1UL << (i - 64); else ql |= 1UL << i;
+    }
+  }
+  return (unsigned __int128)qh << 64 | ql;
+}
+C
 riscv64-linux-gnu-gcc --sysroot=$T -march=rv64gc -mabi=lp64d -O0 -fPIE -c -o "$b/bswap.o" "$b/bswap.c"
 (cd "$b/target" && ./configure --host=riscv64-linux-gnu "${opts[@]}" CC="riscv64-linux-gnu-gcc --sysroot=$T -march=rv64gc -mabi=lp64d" LIBS="$b/bswap.o" \
     CFLAGS="-O2 -march=rv64gc -mabi=lp64d" > configure.log 2>&1 && make -j8 PROGRAMS="dropbear scp" MULTI=1 > make.log 2>&1)
@@ -47,6 +64,6 @@ ls -l "$here/out/dropbear/"; riscv64-linux-gnu-readelf -d "$here/out/dropbear/dr
 # above so that every part gets it, and nothing of those extensions may be in the result (an illegal instruction
 # on the board otherwise). Its static libc and its libgcc are RVA23 too: never link statically with it for this
 # machine, and -O2 not -Os here, because at -Os the byte swaps become calls to libgcc (rev8 inside).
-bad=$(riscv64-linux-gnu-objdump -d "$here/out/dropbear/dropbearmulti" | awk '{print $3}' | grep -cE '^(rev8|sext\.[bh]|zext\.h|andn|orn|xnor|clz|ctz|cpop|minu?|maxu?|rol|rori?|orc\.b|sh[123]add|bset|bclr|bext|binv|v[a-z0-9.]+|czero\.[a-z]+)w?$' || true)
+bad=$(riscv64-linux-gnu-objdump -d -M no-aliases "$here/out/dropbear/dropbearmulti" | awk 'NF >= 3 {print $3}' | grep -cE '^(.*\.uw|bseti?|bclri?|bexti?|binvi?|c\.lbu|c\.lhu?|c\.s[bh]|c\.[sz]ext\..*|c\.not|c\.mul|cbo\..*|czero\..*|fli\..*|fround.*|fminm.*|fmaxm.*|rev8|clzw?|ctzw?|cpopw?|sext\.[bh]|zext\.h|andn|orn|xnor|minu?|maxu?|rolw?|rorw?|roriw?|orc\.b|sh[123]add|v[a-z0-9.]+|\.insn|\.word|\.2byte|\.4byte)$' || true)
 [ "$bad" = 0 ] || { echo "dropbearmulti has $bad instructions outside rv64gc" >&2; exit 1; }
 echo "dropbearmulti: rv64gc only"
