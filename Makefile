@@ -20,7 +20,7 @@ LINUX_MAIN  ?= $(CURDIR)/linux
 DEBROOT     ?= /srv/nfs/fable64
 # the build: name and identifier of the bitstream, and the HyperRAM settings that this board runs with
 SONATA_NAME ?= sonata50
-SONATA_ID   ?= 50a75d04
+SONATA_ID   ?= 50a75d08
 SONATA_ARGS ?= 50 32 16 98.4375 3 8FE7 $(SONATA_ID) 11
 SONATA_BAUD ?= 1000000
 # the SD card's clock: the hardware can make 25 MHz; 12.5 MHz is what has been tested on the board (287 MB written and verified)
@@ -32,7 +32,7 @@ TFTP_DIR    ?= /srv/tftp
 
 O := linux/out
 BIT    := build/sonata/$(SONATA_NAME)/legend64_sonata.bit
-KERNEL := $(O)/xipImage-sonata-cramfs-net-fb-sd-nfs.flash
+KERNEL := $(O)/xipImage-sonata-cramfs-net-le-fb-sd-nfs.flash
 BOOT   := $(O)/sonata-cramfs-net-fb-sd-boot.img
 ROOT   := $(O)/rootfs-sonata.cramfs
 NET    := python3 fpga/scripts/sonata_net.py --ip $(SONATA_IP) --tftp-dir $(TFTP_DIR)
@@ -64,8 +64,8 @@ sonata-bitstream: sonata-monitor
 
 sonata-linux: sonata-check
 	cd linux && ./build-opensbi-sonata.sh
-	cd linux && XIP=1 ROOT=cramfs NET=1 FB=1 SD=1 NFS=1 ./build-kernel-sonata.sh
-	cd linux && DTS_DEFS=-DSONATA_SD_HZ=$(SONATA_SD_HZ) FLASH=1 ./build-sonata-sd-image.sh
+	cd linux && XIP=1 ROOT=cramfs NET=1 LEGEND_ETH=1 FB=1 SD=1 NFS=1 ./build-kernel-sonata.sh
+	cd linux && DTS_DEFS="-DSONATA_SD_HZ=$(SONATA_SD_HZ) -DSONATA_LEGEND_ETH" FLASH=1 ./build-sonata-sd-image.sh
 	cd linux && NET=1 SSH=1 SD=1 ./build-rootfs-sonata.sh
 	python3 scripts/mkcramfs_xip.py $(O)/rootfs-sonata $(ROOT)
 

@@ -31,7 +31,7 @@ in place from the flash**, so that the 8 MiB hold only data: about 4.2 MiB are f
 | Area | about 20,800 LUT (64 %), 69 of 75 block RAM tiles |
 | Memory | HyperRAM through a DDR controller (`fpga/rtl/hyperram/`), behind a 128 KiB direct-mapped cache |
 | Flash | read by the cache a line at a time, four data lines (command 6Ch, 352 clocks a line); mapped at `0x6000_0000` |
-| Ethernet | the KSZ8851 behind the SPI host of the earlier Sonata Linux design (`fpga/rtl/sonata_spi/`), with that design's drivers |
+| Ethernet | the KSZ8851 as the MAC under the SoC's own Ethernet front end (`legend_eth`, the VC707's: DMA rings, checksum offloads) through `fpga/rtl/legend_ksz8851.sv`, which does what the monitor's code for the chip does; the monitor uses the chip through the SPI host of the earlier Sonata Linux design (`fpga/rtl/sonata_spi/`). Over SSH 155 to 176 kB/s and ping 4.5 ms, against 107 to 111 kB/s and 15 ms with that design's ks8851 driver (still built in: `NET=1` without `LEGEND_ETH=1`, device tree without `-DSONATA_LEGEND_ETH`) |
 | LCD | a frame buffer in block RAM streamed to the panel 36 times a second (`fpga/rtl/legend_lcdfb.sv`); `/dev/fb0` by mainline's `simple-framebuffer` |
 | CoreMark | 97 to 99 (1.95 per MHz; the VC707 gives 2.38 per MHz from RAM) |
 
@@ -120,7 +120,9 @@ Programs run from the flash execute in place; programs copied to `/tmp` or run f
 
 `scripts/build_sonata_sim.sh <name>` builds the whole system with models of the HyperRAM, the flash, the
 Ethernet controller and the LCD (`fpga/tb/tb_sonata.sv`); `+flashtest`, `+ethtest` and `+lcdtest` are its
-self-tests, and `+flload=<hex>` boots a flash image made by `scripts/flimage.py`.
+self-tests, and `+flload=<hex>` boots a flash image made by `scripts/flimage.py`. `scripts/build_ksz_tb.sh`
+runs `legend_eth` over `legend_ksz8851` against a model of the chip with its queues that sends every frame back
+(`fpga/tb/tb_ksz.sv`, `fpga/tb/ksz8851_qmodel.sv`).
 
 ## Measured against Rocket and CVA6
 

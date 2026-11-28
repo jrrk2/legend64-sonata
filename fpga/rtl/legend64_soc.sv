@@ -35,7 +35,9 @@ module legend64_soc #(
     // max(MEM_ADDR_BITS, ROM_BITS) - 6 of mem_addr). Nothing writes it back: the port answers such a write
     // without doing it. (The Sonata's serial flash, for a kernel that executes in place.)
     parameter logic [63:0] ROM_BASE = 64'h0,
-    parameter int          ROM_BITS = 0
+    parameter int          ROM_BITS = 0,
+    // the Ethernet front end's receive FIFO, in 8-byte words (14: 128 KiB; the Sonata's, behind a 10 Mbit/s SPI MAC, is smaller)
+    parameter int          ETH_RX_FIFO_AW = 14
 ) (
     input  logic         clk,
     input  logic         rst,          // synchronous
@@ -112,7 +114,9 @@ module legend64_soc #(
     output logic         fl_oe_n,
     output logic         fl_we_n,
     output logic         fl_adv_n,
-    output logic         reconfig      // set, and left set, to reload the FPGA from its flash
+    output logic         reconfig,     // set, and left set, to reload the FPGA from its flash
+    output logic         eth_on,       // the Ethernet front end is switched on (receive or transmit enabled)
+    output logic [47:0]  eth_mac       // and its MAC address
 );
   logic        imem_req, imem_gnt, imem_rvalid, dmem_req, dmem_we, dmem_gnt, dmem_rvalid;
   logic [63:0] imem_addr, dmem_addr, dmem_wdata, dmem_rdata;
@@ -304,10 +308,10 @@ module legend64_soc #(
       .src(plic_src), .irq_m(irq_m_ext), .irq_s(irq_s_ext)
   );
 
-  legend_eth u_eth (
+  legend_eth #(.RX_FIFO_AW(ETH_RX_FIFO_AW)) u_eth (
       .clk, .rst(!core_rst_n),
       .reg_sel(mmio_acc && sel_eth), .reg_we(b_we), .reg_addr(b_addr[7:0]), .reg_wdata(wr32),
-      .reg_rdata(eth_q), .irq(eth_irq),
+      .reg_rdata(eth_q), .irq(eth_irq), .on(eth_on), .mac(eth_mac),
       .e_req, .e_we, .e_addr, .e_wdata, .e_be, .e_gnt, .e_rvalid, .e_rdata,
       .mac_clk, .mac_rst, .mac_tx_clk, .mac_tx_rst, .rx_tdata, .rx_tvalid, .rx_tlast, .rx_tuser,
       .tx_tdata, .tx_tvalid, .tx_tlast, .tx_tready, .tx_pcs_frames, .pcs_status

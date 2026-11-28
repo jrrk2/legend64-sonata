@@ -151,6 +151,8 @@ module legend_eth #(
     input  logic [31:0] reg_wdata,
     output logic [31:0] reg_rdata,
     output logic        irq,
+    output logic        on,           // receive or transmit enabled (the Sonata's SPI MAC takes its pins then)
+    output logic [47:0] mac,          // MAC_LO/MAC_HI (the Sonata's SPI MAC gives it to the chip)
 
     // coherent memory port (to legend_cache's device port); addresses are offsets into RAM
     output logic        e_req,
@@ -191,6 +193,8 @@ module legend_eth #(
   (* ASYNC_REG = "TRUE" *) logic [1:0] link_s;
 
   assign irq = |(irq_status & irq_enable);
+  assign on  = rx_en || tx_en;
+  assign mac = mac_addr;
 
   always_ff @(posedge clk) begin
     link_s <= {link_s[0], pcs_status[0]};

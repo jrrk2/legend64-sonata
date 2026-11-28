@@ -33,6 +33,7 @@
 #include <linux/io.h>
 #include <linux/ip.h>
 #include <linux/ipv6.h>
+#include <linux/log2.h>
 #include <linux/module.h>
 #include <linux/netdevice.h>
 #include <linux/of.h>
@@ -92,7 +93,7 @@
 #define FE_TXD_CSUM_OFFSET(x)	((u32)(x) << 24)	/* store that far beyond it (even, < 256) */
 #define FE_CSUM_LIMIT	254
 
-#define FE_RX_RING	256		/* powers of two */
+#define FE_RX_RING	256		/* powers of two; the most receive descriptors (legend,rx-ring-size: fewer) */
 #define FE_TX_RING	256
 #define FE_TSO_MAX_SEGS	48
 /* most descriptors one packet can need: a header and a payload piece per segment, plus fragments */
@@ -132,6 +133,7 @@ struct fe_priv {
 	struct fe_tx_buf tx_buf[FE_TX_RING];
 	char *tso_hdrs;			/* TSO_HEADER_SIZE bytes per transmit descriptor */
 	dma_addr_t tso_hdrs_dma;
+	unsigned int rx_n;		/* receive descriptors in use: a power of two, at most FE_RX_RING */
 	unsigned int rx_cur;		/* next descriptor to look at */
 	unsigned int rx_tail;		/* limit given to the hardware */
 	unsigned int tx_head;		/* next descriptor to fill */
@@ -227,8 +229,8 @@ static int fe_rx(struct fe_priv *p, int budget)
 				napi_gro_receive(&p->napi, skb);
 			}
 		}
-		p->rx_cur = (i + 1) & (FE_RX_RING - 1);
-		p->rx_tail = (p->rx_tail + 1) & (FE_RX_RING - 1);
+		p->rx_cur = (i + 1) & (p->rx_n - 1);
+		p->rx_tail = (p->rx_tail + 1) & (p->rx_n - 1);
 		done++;
 	}
 	if (done)
@@ -479,7 +481,7 @@ static void fe_link_timer(struct timer_list *t)
 			netif_carrier_on(p->ndev);
 		else
 			netif_carrier_off(p->ndev);
-		netdev_info(p->ndev, "link %s\n", up ? "up, 1000 Mbit/s full duplex" : "down");
+		netdev_info(p->ndev, "link %s\n", up ? "up" : "down");
 	}
 	mod_timer(&p->link_timer, jiffies + HZ);
 }
@@ -488,7 +490,7 @@ static void fe_free_buffers(struct fe_priv *p)
 {
 	unsigned int i;
 
-	for (i = 0; i < FE_RX_RING; i++) {
+	for (i = 0; i < p->rx_n; i++) {
 		if (!p->rx_buf[i])
 			continue;
 		dma_unmap_single(p->dev, p->rx_dma[i], FE_RX_DATA, DMA_FROM_DEVICE);
@@ -513,7 +515,7 @@ static int fe_open(struct net_device *ndev)
 	fe_wr(p, FE_IRQ_ENABLE, 0);
 	fe_wr(p, FE_IRQ_STATUS, FE_IRQ_ALL);
 	memset(p->tx_ring, 0, FE_TX_RING * sizeof(struct fe_desc));
-	for (i = 0; i < FE_RX_RING; i++) {
+	for (i = 0; i < p->rx_n; i++) {
 		err = fe_rx_alloc(p, i);
 		if (err) {
 			fe_free_buffers(p);
@@ -521,14 +523,14 @@ static int fe_open(struct net_device *ndev)
 		}
 	}
 	p->rx_cur = 0;
-	p->rx_tail = FE_RX_RING - 1;
+	p->rx_tail = p->rx_n - 1;
 	p->tx_head = 0;
 	p->tx_clean = 0;
 
 	fe_set_mac(p);
 	fe_wr(p, FE_RX_BASE_LO, lower_32_bits(p->rx_ring_dma));
 	fe_wr(p, FE_RX_BASE_HI, upper_32_bits(p->rx_ring_dma));
-	fe_wr(p, FE_RX_SIZE, FE_RX_RING);
+	fe_wr(p, FE_RX_SIZE, p->rx_n);
 	fe_wr(p, FE_TX_BASE_LO, lower_32_bits(p->tx_ring_dma));
 	fe_wr(p, FE_TX_BASE_HI, upper_32_bits(p->tx_ring_dma));
 	fe_wr(p, FE_TX_SIZE, FE_TX_RING);
@@ -625,6 +627,7 @@ static int fe_probe(struct platform_device *pdev)
 	struct net_device *ndev;
 	struct fe_priv *p;
 	int irq, err;
+	u32 n;
 
 	ndev = devm_alloc_etherdev(dev, sizeof(*p));
 	if (!ndev)
@@ -645,7 +648,11 @@ static int fe_probe(struct platform_device *pdev)
 	err = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
 	if (err)
 		return err;
-	p->rx_ring = dmam_alloc_coherent(dev, FE_RX_RING * sizeof(struct fe_desc), &p->rx_ring_dma, GFP_KERNEL);
+	/* a board with little memory asks for fewer receive buffers (each takes some 2 KiB) */
+	p->rx_n = FE_RX_RING;
+	if (!of_property_read_u32(dev->of_node, "legend,rx-ring-size", &n) && n >= 4 && n <= FE_RX_RING && is_power_of_2(n))
+		p->rx_n = n;
+	p->rx_ring = dmam_alloc_coherent(dev, p->rx_n * sizeof(struct fe_desc), &p->rx_ring_dma, GFP_KERNEL);
 	p->tx_ring = dmam_alloc_coherent(dev, FE_TX_RING * sizeof(struct fe_desc), &p->tx_ring_dma, GFP_KERNEL);
 	p->tso_hdrs = dmam_alloc_coherent(dev, FE_TX_RING * TSO_HEADER_SIZE, &p->tso_hdrs_dma, GFP_KERNEL);
 	if (!p->rx_ring || !p->tx_ring || !p->tso_hdrs)

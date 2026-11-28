@@ -29,6 +29,15 @@ n=${NET:+-net}
 fb=${FB:+-fb}; [ -n "${FBCON:-}" ] && fb=-fbcon
 # NFS=1 (with NET=1): the NFS client, version 3 (kernel/sonata-nfs.fragment); results and build directory carry -nfs
 nf=${NFS:+-nfs}
+# SYSTEMD=1: what systemd needs to start from a root on the SD card (kernel/sonata-systemd.fragment: cgroups, inotify,
+# file handles, autofs ...); results and build directory carry -systemd
+sy=${SYSTEMD:+-systemd}; nf=$nf$sy
+# LEGEND_ETH=1 (with NET=1): also the driver of the SoC's own Ethernet front end, legend_eth (kernel/patches/
+# legend-eth.patch, as the VC707's kernel has it), which on the Sonata has the KSZ8851 as its MAC through
+# legend_ksz8851; the device tree says which of the two drivers gets the chip. Results and build directory carry -le
+le=${LEGEND_ETH:+-le}; n=$n$le
+# DEVMEM=1: /dev/mem (to look at device registers from the shell with dd); results and build directory carry -devmem
+dm=${DEVMEM:+-devmem}; nf=$nf$dm
 # SD=1: the microSD slot (kernel/sonata-sd.fragment: LiteX's SD host, mmcblk0) with the filesystems SDFS names
 # (default "ext4 vfat": kernel/sonata-sd-ext4.fragment, kernel/sonata-sd-vfat.fragment; SDFS=none: neither).
 # Results and build directory carry -sd, and the filesystems when they are not the default; nothing is patched
@@ -37,16 +46,23 @@ sd=${SD:+-sd}; sdfs=${SDFS-ext4 vfat}; [ "$sdfs" = none ] && sdfs=
 fb=$fb$sd
 src=$main/kernel/src/linux-$KVER; build=$here/kernel/build-sonata$x$n$fb$nf
 patches=(); [ -n "$x" ] && patches+=("$here/kernel/patches/sonata-xip.patch"); [ -n "$n" ] && patches+=("$here/kernel/patches/sonata-net.patch")
+# legend_eth: kernel/patches/legend-eth.patch on a pristine source; a source that has it already (the VC707's
+# build-kernel.sh applies it to the shared tree) gets only this checkout's driver/legend_eth.c in the copy
+le_src=$here/drivers/legend_eth.c; le_dst=drivers/net/ethernet/legend/legend_eth.c
+[ -n "$le" ] && { [ -f "$src/$le_dst" ] || patches+=("$here/kernel/patches/legend-eth.patch"); }
 if [ ${#patches[@]} -gt 0 ]; then
     # mainline does not run in place in 8 MiB as it is (kernel/patches/sonata-xip.patch), and has no driver for the
     # Ethernet's SPI host: the patches are applied to, and the drivers copied into, a copy of the source made of
     # hard links (every changed file is written anew, so the shared tree is not touched)
     psrc=$here/kernel/src-sonata$n/linux-$KVER; stamp=$build.src-stamp; mkdir -p "$(dirname "$build")"
-    { cat "${patches[@]}"; [ -n "$n" ] && (cd "$here/drivers/sonata-net" && find . -type f | LC_ALL=C sort | xargs sha256sum); true; } > "$stamp.new"
+    { cat "${patches[@]}"; [ -n "$n" ] && (cd "$here/drivers/sonata-net" && find . -type f | LC_ALL=C sort | xargs sha256sum); [ -n "$le" ] && sha256sum "$le_src"; true; } > "$stamp.new"
     if [ ! -f "$psrc/.sonata.applied" ] || ! cmp -s "$stamp.new" "$psrc/.sonata.applied"; then
         rm -rf "$psrc"; mkdir -p "$(dirname "$psrc")"; cp -al "$src" "$psrc"
         for pf in "${patches[@]}"; do
-            for f in $(grep '^+++ b/' "$pf" | cut -c7-); do cp --remove-destination "$src/$f" "$psrc/$f"; done
+            # (the path is the first word after "+++ b/"; a file the patch creates is not in the source)
+            for f in $(grep '^+++ b/' "$pf" | awk '{print substr($2, 3)}'); do
+                [ -e "$src/$f" ] && cp --remove-destination "$src/$f" "$psrc/$f"
+            done
             patch -d "$psrc" -p1 --no-backup-if-mismatch < "$pf"
         done
         if [ -n "$n" ]; then
@@ -54,6 +70,7 @@ if [ ${#patches[@]} -gt 0 ]; then
                 mkdir -p "$psrc/$(dirname "$f")"; cp --remove-destination "$here/drivers/sonata-net/$f" "$psrc/$f"
             done
         fi
+        [ -n "$le" ] && cp --remove-destination "$le_src" "$psrc/$le_dst"
         cp "$stamp.new" "$psrc/.sonata.applied"
     fi
     rm -f "$stamp.new"
@@ -80,13 +97,16 @@ if [ "${ROOT:-}" = cramfs ]; then
     cat "$here/kernel/sonata-cramfs.fragment" >> "$build/fragment"
 fi
 [ -n "$n" ] && cat "$here/kernel/sonata-net.fragment" >> "$build/fragment"
+[ -n "$le" ] && echo "CONFIG_LEGEND_ETH=y" >> "$build/fragment"
+[ -n "$dm" ] && printf 'CONFIG_DEVMEM=y\n# CONFIG_STRICT_DEVMEM is not set\n' >> "$build/fragment"
 [ -n "${FB:-}${FBCON:-}" ] && cat "$here/kernel/sonata-fb.fragment" >> "$build/fragment"
 [ -n "${FBCON:-}" ] && cat "$here/kernel/sonata-fbcon.fragment" >> "$build/fragment"
 if [ -n "$sd" ]; then
     cat "$here/kernel/sonata-sd.fragment" >> "$build/fragment"
     for f in $sdfs; do cat "$here/kernel/sonata-sd-$f.fragment" >> "$build/fragment"; done
 fi
-[ -n "$nf" ] && cat "$here/kernel/sonata-nfs.fragment" >> "$build/fragment"
+[ -n "${NFS:-}" ] && cat "$here/kernel/sonata-nfs.fragment" >> "$build/fragment"
+[ -n "$sy" ] && cat "$here/kernel/sonata-systemd.fragment" >> "$build/fragment"
 # The kernel in place with the network in it does not link with this binutils (2.46) as it is: "relocation truncated
 # to fit: R_RISCV_RVC_JUMP" -- a tail call the linker had shortened to a two-byte jump ends up out of its reach.
 # Compiled without linker relaxation it links (the text, which is in the flash, grows by a few per cent).

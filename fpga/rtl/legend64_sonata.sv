@@ -2,8 +2,9 @@
 // legend64_sonata: legend64 on the lowRISC Sonata board (XC7A50T-1 CSG324): the SoC with its
 // boot monitor, a small cache, and the board's 8 MiB HyperRAM (W956D8MBYA) as main memory behind
 // the double-data-rate line adapter (hyperram/hr_line_adapter.v, hr_ddr.v).  UART on the FTDI's
-// serial channel, the serial flash, and the board's KSZ8851SNL Ethernet controller behind the SPI host of
-// the earlier Sonata Linux design (the chip is its own MAC and PHY: nothing of legend_eth is used).
+// serial channel, the serial flash, and the board's KSZ8851SNL Ethernet controller: behind the SPI host of
+// the earlier Sonata Linux design, or, while the SoC's Ethernet front end (legend_eth) is switched on, as the MAC
+// under it (legend_ksz8851: the chip is its own MAC and PHY, on SPI).
 //
 //   25 MHz oscillator -> MMCM -> clk     the core, the cache, the adapter (25 MHz x MULT / DIV)
 //                             -> clk270  the adapter's CK output register
@@ -203,7 +204,7 @@ module legend64_sonata_sys #(
   wire        eth_sel  = dcsr_addr[13:11] == 3'b001;
   wire        eth_wb_ack, eth_irq_nc;
   wire [31:0] eth_wb_rdata;
-  reg         eth_done = 1'b0, eth_rst_q = 1'b0;
+  reg         eth_done = 1'b0, eth_rst_q = 1'b0, eth_mb_once = 1'b0;
   reg  [31:0] eth_rdata_q;
   (* ASYNC_REG = "TRUE" *) reg [1:0] eth_int_s = 2'b11;
   wire        eth_irq  = !eth_int_s[1];
@@ -213,15 +214,53 @@ module legend64_sonata_sys #(
       .wb_adr_i({dcsr_addr[10:0], 2'b00}), .wb_dat_i(dcsr_wdata), .wb_dat_o(eth_wb_rdata), .wb_sel_i(4'hf),
       .wb_we_i(dcsr_we), .wb_cyc_i(eth_stb), .wb_stb_i(eth_stb), .wb_ack_o(eth_wb_ack),
       .irq_o(eth_irq_nc),
-      .spi_clk_o(eth_sck), .spi_copi_o(eth_mosi), .spi_cipo_i(eth_miso), .spi_cs_o(eth_cs_n));
+      .spi_clk_o(wb_sck), .spi_copi_o(wb_mosi), .spi_cipo_i(eth_miso), .spi_cs_o(wb_cs_n));
   assign eth_rst_n = !eth_rst_q;
+  // The same chip as the MAC under the SoC's Ethernet front end (legend_eth, at 0x3000_0000, with its DMA rings):
+  // legend_ksz8851 has the pins while that is switched on, spi_wb otherwise (so the monitor, and a kernel with
+  // the ks8851 driver, use the chip as before). Registers here: +0x50 bits 7:0 the SCK divider (SCK = clk /
+  // (2 (n + 1)); 1 after reset: 12.5 MHz), read: received frames (31:16) and sent (15:0); +0x54 (read) frames
+  // dropped as bad (31:16), the sequencer's state (15:8), bit 1 link good, bit 0 the pins are the bridge's.
+  // +0x58 a register of the chip, through the bridge (while it has the pins): write {bit 24 write, 23:16 the
+  // register, 15:0 the value} to start; read {bit 31 busy, 15:0 what a read returned}. +0x5c the last frame the
+  // chip offered: status (31:16) and byte count (15:0); +0x60, +0x64 its first 8 bytes (byte 0 in bits 7:0).
+  wire        wb_sck, wb_mosi, wb_cs_n, br_sck, br_mosi, br_cs_n, br_active, eth_on;
+  wire [7:0]  br_rx_tdata, br_tx_tdata, br_state;
+  wire        br_rx_tvalid, br_rx_tlast, br_rx_tuser, br_tx_tvalid, br_tx_tlast, br_tx_tready;
+  wire [47:0] eth_mac;
+  wire [15:0] br_status, br_rx_frames, br_rx_bad, br_tx_frames;
+  reg  [7:0]  br_div = 8'd1;
+  reg         br_mb_go = 1'b0, br_mb_we = 1'b0;
+  reg  [7:0]  br_mb_addr = 8'h0;
+  reg  [15:0] br_mb_wd = 16'h0;
+  wire        br_mb_busy;
+  wire [15:0] br_mb_rd;
+  wire [31:0] br_last_hdr;
+  wire [63:0] br_last_head;
+  legend_ksz8851 u_ksz (
+      .clk(clk), .rst(rst), .enable(eth_on), .div(br_div), .mac(eth_mac), .active(br_active),
+      .rx_tdata(br_rx_tdata), .rx_tvalid(br_rx_tvalid), .rx_tlast(br_rx_tlast), .rx_tuser(br_rx_tuser),
+      .tx_tdata(br_tx_tdata), .tx_tvalid(br_tx_tvalid), .tx_tlast(br_tx_tlast), .tx_tready(br_tx_tready),
+      .status(br_status), .rx_frames(br_rx_frames), .rx_bad(br_rx_bad), .tx_frames(br_tx_frames), .state_o(br_state),
+      .mb_go(br_mb_go), .mb_we(br_mb_we), .mb_addr(br_mb_addr), .mb_wd(br_mb_wd), .mb_busy(br_mb_busy), .mb_rd(br_mb_rd),
+      .last_hdr(br_last_hdr), .last_head(br_last_head),
+      .sck(br_sck), .cs_n(br_cs_n), .mosi(br_mosi), .miso(eth_miso), .int_n(eth_int_n));
+  assign eth_sck  = br_active ? br_sck  : wb_sck;
+  assign eth_mosi = br_active ? br_mosi : wb_mosi;
+  assign eth_cs_n = br_active ? br_cs_n : wb_cs_n;
   always @(posedge clk) begin
     eth_int_s <= {eth_int_s[0], eth_int_n};
     if (eth_wb_ack) eth_rdata_q <= eth_wb_rdata;
-    if (rst) begin eth_done <= 1'b0; eth_rst_q <= 1'b0; end
+    if (rst) begin eth_done <= 1'b0; eth_rst_q <= 1'b0; br_div <= 8'd1; end
     else begin
       if (!dcsr_req) eth_done <= 1'b0; else if (eth_wb_ack) eth_done <= 1'b1;
       if (dcsr_req && dcsr_we && !eth_sel && dcsr_addr[4:0] == 5'd19) eth_rst_q <= dcsr_wdata[0];
+      if (dcsr_req && dcsr_we && !eth_sel && dcsr_addr[4:0] == 5'd20) br_div <= dcsr_wdata[7:0];
+      br_mb_go <= 1'b0;
+      if (dcsr_req && dcsr_we && !eth_sel && dcsr_addr[4:0] == 5'd22 && !eth_mb_once) begin
+        br_mb_go <= 1'b1; br_mb_we <= dcsr_wdata[24]; br_mb_addr <= dcsr_wdata[23:16]; br_mb_wd <= dcsr_wdata[15:0];
+      end
+      if (!dcsr_req) eth_mb_once <= 1'b0; else if (dcsr_we && dcsr_addr[4:0] == 5'd22) eth_mb_once <= 1'b1;
     end
   end
   wire        dcsr_ack  = eth_sel ? eth_done : dcsr_req && !(spi_data && dcsr_we && (spi_busy || !spi_once));
@@ -240,6 +279,12 @@ module legend64_sonata_sys #(
       5'd16:   dcsr_rdata <= {spi_busy, 23'h0, spi_rx};
       5'd17:   dcsr_rdata <= {16'h0, spi_div, 6'h0, rom_quad, spi_cs_q};
       5'd19:   dcsr_rdata <= {30'h0, eth_irq, eth_rst_q};
+      5'd20:   dcsr_rdata <= {br_rx_frames, br_tx_frames};
+      5'd21:   dcsr_rdata <= {br_rx_bad, br_state, 6'h0, br_status[0], br_active};
+      5'd22:   dcsr_rdata <= {br_mb_busy || br_mb_go, 15'h0, br_mb_rd};
+      5'd23:   dcsr_rdata <= br_last_hdr;
+      5'd24:   dcsr_rdata <= br_last_head[31:0];
+      5'd25:   dcsr_rdata <= br_last_head[63:32];
       5'd0:    dcsr_rdata <= {16'h0, id0};
       5'd1:    dcsr_rdata <= {16'h0, id1};
       5'd2:    dcsr_rdata <= {16'h0, cr0};
@@ -256,12 +301,11 @@ module legend64_sonata_sys #(
   legend_freq #(.REF_HZ(REF_HZ)) u_freq (
       .ref_clk(ref_clk), .ref_rst(ref_rst), .clk(clk), .rst(rst), .hz(clk_meas_hz));
 
-  wire [7:0] tx_tdata_nc;
-  wire       tx_tvalid_nc, tx_tlast_nc, reconfig_nc;
+  wire       reconfig_nc;
   legend64_soc #(.CLK_HZ(CLK_HZ), .BAUD(BAUD), .BUILD_ID(BUILD_ID), .BOOT_HEX(BOOT_HEX),
                 .CACHE_LINES_LOG2(CACHE_LINES_LOG2), .TLB_ENTRIES(TLB_ENTRIES),
                 .UART_WAIT_MEASURED(1'b1), .MEM_SYNC(1'b1), .MEM_ADDR_BITS(MEM_ADDR_BITS),
-                .ROM_BASE(ROM_BASE), .ROM_BITS(ROM_BITS)) u_soc (
+                .ROM_BASE(ROM_BASE), .ROM_BITS(ROM_BITS), .ETH_RX_FIFO_AW(10)) u_soc (
       .clk(clk), .rst(rst), .ddr_ready(ad_ready), .ddr_soft(1'b0),
       .clk_meas_hz(clk_meas_hz),
       .mem_req(mem_req), .mem_we(mem_we), .mem_addr(mem_addr), .mem_wdata(mem_wdata),
@@ -274,11 +318,11 @@ module legend64_sonata_sys #(
       .x_gnt(sd_x_gnt), .x_rvalid(sd_x_rvalid), .x_rdata(sd_x_rdata),
       .uart_tx(uart_tx), .uart_rx(uart_rx), .led(led), .dip(8'h00), .btn(5'h00),
       .ext_irq(eth_irq),
-      // the VC707's MAC is not used: its clocks are this clock, its streams idle
-      .mac_clk(clk), .mac_rst(rst), .mac_tx_clk(clk), .mac_tx_rst(rst), .tx_pcs_frames(16'h0),
-      .rx_tdata(8'h00), .rx_tvalid(1'b0), .rx_tlast(1'b0), .rx_tuser(1'b0),
-      .tx_tdata(tx_tdata_nc), .tx_tvalid(tx_tvalid_nc), .tx_tlast(tx_tlast_nc), .tx_tready(1'b1),
-      .pcs_status(16'h0000),
+      // the Ethernet front end's MAC is the KSZ8851 through legend_ksz8851, on this clock
+      .mac_clk(clk), .mac_rst(rst), .mac_tx_clk(clk), .mac_tx_rst(rst), .tx_pcs_frames(br_tx_frames),
+      .rx_tdata(br_rx_tdata), .rx_tvalid(br_rx_tvalid), .rx_tlast(br_rx_tlast), .rx_tuser(br_rx_tuser),
+      .tx_tdata(br_tx_tdata), .tx_tvalid(br_tx_tvalid), .tx_tlast(br_tx_tlast), .tx_tready(br_tx_tready),
+      .pcs_status(br_status), .eth_on(eth_on), .eth_mac(eth_mac),
       // no flash
       .fl_addr(), .fl_dq_i(16'hffff), .fl_dq_o(), .fl_dq_t(), .fl_ce_n(), .fl_oe_n(), .fl_we_n(), .fl_adv_n(),
       .reconfig(reconfig_nc)

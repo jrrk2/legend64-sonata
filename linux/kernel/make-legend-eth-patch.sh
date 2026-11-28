@@ -19,7 +19,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 drv=${1:?usage: $0 legend_eth.c [out.patch]}
 out=${2:-$here/patches/legend-eth.patch}
 KVER=6.18.64
-tarball=$here/../dl/linux-$KVER.tar.xz
+tarball=${LINUX_MAIN:-$here/..}/dl/linux-$KVER.tar.xz   # (LINUX_MAIN: as build-kernel-sonata.sh)
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
 # pristine copies of the two files we touch, straight from the tarball

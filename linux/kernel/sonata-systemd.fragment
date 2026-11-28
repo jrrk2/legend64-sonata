@@ -1,0 +1,14 @@
+# SYSTEMD=1: what systemd (Debian trixie, 257) needs from the kernel to boot a root on the SD card
+# (systemd's README, "REQUIREMENTS"): the unified cgroup hierarchy, inotify, file handles, autofs, and the rest
+CONFIG_CGROUPS=y
+CONFIG_INOTIFY_USER=y
+CONFIG_FHANDLE=y
+CONFIG_AUTOFS_FS=y
+CONFIG_TMPFS_POSIX_ACL=y
+CONFIG_TMPFS_XATTR=y
+CONFIG_AIO=y
+CONFIG_MEMBARRIER=y
+CONFIG_RSEQ=y
+CONFIG_KCMP=y
+CONFIG_SYSVIPC=y
+CONFIG_POSIX_MQUEUE=y

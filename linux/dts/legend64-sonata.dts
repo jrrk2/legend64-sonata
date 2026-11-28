@@ -124,7 +124,24 @@
 			};
 		};
 
-#ifdef SONATA_NET
+#if defined(SONATA_NET) && defined(SONATA_LEGEND_ETH)
+		/*
+		 * The KSZ8851SNL as the MAC under the SoC's own Ethernet front end (legend_eth, the VC707's: descriptor
+		 * rings in main memory, moved by DMA through the cache, checksum offloads), which the hardware connects to
+		 * the chip through legend_ksz8851 while it is switched on. Its interrupt is PLIC source 2. 32 receive
+		 * buffers of 2 KiB rather than the driver's 256: the board has 8 MiB, and the chip a 10/100 link on SPI.
+		 * A kernel given this node must only be started on a bitstream that has legend_ksz8851.
+		 */
+		ethernet@30000000 {
+			compatible = "legend,eth";
+			reg = <0x0 0x30000000 0x0 0x1000>;
+			interrupt-parent = <&plic>;
+			interrupts = <2>;
+			local-mac-address = [02 00 00 00 00 01];
+			legend,rx-ring-size = <32>;
+		};
+
+#elif defined(SONATA_NET)
 		/*
 		 * The KSZ8851SNL Ethernet controller behind the SPI host of the earlier Sonata Linux design, with that
 		 * design's properties. Its driver polls the chip (every 5 ms) and never asks for the interrupt; there
