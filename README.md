@@ -58,23 +58,26 @@ The steps themselves:
 
     # 1. the boot monitor (goes into the bitstream) and the bitstream: build/sonata/<name>/legend64_sonata.bit
     make -C fpga/sw sonata P=<path>/riscv64-unknown-elf- OUT=$PWD/build/fpga
-    LEGEND_BAUD=1000000 bash fpga/scripts/build_sonata.sh net2 50 32 16 98.4375 3 8FE7 50a70e02 11
+    LEGEND_BAUD=1000000 bash fpga/scripts/build_sonata.sh sonata50 50 32 16 98.4375 3 8FE7 50a75d08 11
     #   <name> <MHz> <PLL mult> <PLL div> <HyperRAM read phase> <latency> <CR0> <build id> <log2 of cache lines>
     #   the script fails the build on the synthesis warnings that have meant broken hardware here
 
     # 2. OpenSBI, the kernel that executes in place, the device tree and the boot image (in linux/out/)
     cd linux
-    ./build-opensbi-sonata.sh                                        # fw_jump-sonata-xip.bin
-    XIP=1 ROOT=cramfs NET=1 FB=1 NFS=1 ./build-kernel-sonata.sh      # xipImage-sonata-cramfs-net-fb-nfs.flash
-    FLASH=1 ./build-sonata-fb-image.sh                               # sonata-cramfs-net-fb-boot.img
+    ./build-opensbi-sonata.sh                                   # fw_jump-sonata-xip.bin
+    XIP=1 ROOT=cramfs NET=1 LEGEND_ETH=1 FB=1 SD=1 NFS=1 ./build-kernel-sonata.sh
+                                                                # xipImage-sonata-cramfs-net-le-fb-sd-nfs.flash
+    DTS_DEFS="-DSONATA_SD_HZ=12500000 -DSONATA_LEGEND_ETH" FLASH=1 ./build-sonata-sd-image.sh
+                                                                # sonata-cramfs-net-fb-sd-boot.img
 
     # 3. the root filesystem
-    NET=1 SSH=1 ./build-rootfs-sonata.sh                             # the tree out/rootfs-sonata
+    NET=1 SSH=1 SD=1 ./build-rootfs-sonata.sh                   # the tree out/rootfs-sonata
     python3 ../scripts/mkcramfs_xip.py out/rootfs-sonata out/rootfs-sonata.cramfs
 
 Kernel variants are environment variables of `build-kernel-sonata.sh`, each a fragment in `linux/kernel/` on
 top of `allnoconfig`: `XIP=1` (execute in place; `kernel/patches/sonata-xip.patch` is what mainline needs for
-8 MiB), `ROOT=cramfs`, `NET=1`, `FB=1` (`FBCON=1` for a text console on the LCD as well), `NFS=1`. The shared
+8 MiB), `ROOT=cramfs`, `NET=1` (`LEGEND_ETH=1`: the legend_eth driver as well), `FB=1` (`FBCON=1` for a text
+console on the LCD as well), `SD=1`, `NFS=1`, and for experiments `DEVMEM=1` (`/dev/mem`) and `SYSTEMD=1`. The shared
 kernel source is never modified: patches go onto a copy made of hard links.
 
 Compiling programs for it: `riscv64-linux-gnu-gcc -O2 -march=rv64gc -mabi=lp64d --sysroot=linux/tools/root`,
@@ -83,21 +86,53 @@ instructions this core does not have: always give `-march`, and do not link stat
 
 ### Loading and flashing
 
-The bitstream is loaded over JTAG (`openFPGALoader -c ft4232 legend64_sonata.bit`) or stored in one of the
-board's three slots as a UF2 (`uf2conv -b 0x00000000 -f 0x6ce29e6b -c -o x.slot1.uf2 legend64_sonata.bit`;
-base `0x10000000` and `0x20000000` for slots 2 and 3; copy the file to the board's `SONATA` drive).
+The board has two flashes. The **bitstream flash** holds three bitstreams ("slots"; which one starts is
+selected on the board) and is written by the board's own USB programmer (the `SONATA` drive). The **user flash**
+(32 MiB, read by the FPGA) holds the boot image at 0, the kernel at 0x200000 and the root at 0x800000; the
+boot monitor in the bitstream writes it, over Ethernet (or the serial line as the reserve). A bitstream and
+the user flash must agree: the device tree in the boot image names the hardware the bitstream has (here the
+SD host, the frame buffer and legend_ksz8851), and a kernel given hardware its bitstream lacks fails.
 
-The monitor comes up on the serial port (1,000,000 baud with `LEGEND_BAUD` as above) and on the network at
-192.168.1.240, and starts what is in the flash after two seconds. Everything is written **over Ethernet** by
-`fpga/scripts/sonata_net.py`, which has the monitor fetch each file from a TFTP server (192.168.1.176,
-directory `legend64/`; both addresses are constants in `fpga/sw/monitor.c`) 64 KiB at a time, each piece
-erased for, programmed, read back and compared before the next is asked for; the LCD shows a progress bar:
+**A bitstream, to try it** (lost at power-off; the user flash is not touched): over JTAG, from the machine the
+board's USB is on (`fpga/scripts/sonata_load.sh` does this through `ssh`, `SONATA_HOST=local` on that machine):
 
-    fpga/scripts/sonata_net.py stop          # then reset the board: the monitor stays at its prompt
-    fpga/scripts/sonata_net.py kernel  linux/out/xipImage-sonata-cramfs-net-fb-nfs.flash   # 36 s
-    fpga/scripts/sonata_net.py root    linux/out/rootfs-sonata.cramfs                      # 3 minutes
-    fpga/scripts/sonata_net.py bootimg linux/out/sonata-cramfs-net-fb-boot.img             # last
-    fpga/scripts/sonata_net.py run <boot image>     # to memory and started; nothing is written
+    openFPGALoader -c ft4232 build/sonata/sonata50/legend64_sonata.bit
+
+**A bitstream, to keep: into a slot.** Make a UF2 for the slot, then copy it to the `SONATA` drive (the board's
+USB mass-storage device; mount it if the desktop has not: `udisksctl mount -b /dev/sdX` from a desktop session).
+The family is the Sonata's; the base address picks the slot:
+
+    uf2conv -b 0x20000000 -f 0x6ce29e6b -c -o legend64_sonata.slot3.uf2 build/sonata/sonata50/legend64_sonata.bit
+    #        slot 1: -b 0x00000000    slot 2: -b 0x10000000    slot 3: -b 0x20000000
+    cp legend64_sonata.slot3.uf2 /media/$USER/SONATA/ && sync
+    tail -3 /media/$USER/SONATA/LOG.TXT      # "Bitstream in flash @ 1400000 ..." then "Bitstream prog success"
+                                             # (slot 1 is at 0, slot 2 at A00000, slot 3 at 1400000)
+
+Select that slot on the board and reset it (or power-cycle) to start it.
+
+**The user flash, over Ethernet.** The monitor comes up on the serial port (1,000,000 baud with `LEGEND_BAUD`
+as above) and on the network at 192.168.1.240, and starts what is in the flash after two seconds unless it is
+told to stay. `fpga/scripts/sonata_net.py` (on a machine on the board's network) copies each file into the TFTP
+server's directory (`--tftp-dir`, default `/srv/tftp`, under `legend64/`; the server is 192.168.1.176, a
+constant in `fpga/sw/monitor.c`) and has the monitor fetch it 64 KiB at a time, each piece erased for,
+programmed, read back and compared before the next is asked for; the LCD shows a progress bar. The sequence:
+
+    # 1. hold the monitor at its prompt: start "stop", then reset the board while it asks (the reset
+    #    button, or loading the bitstream again over JTAG, which is what make sonata-flash does)
+    fpga/scripts/sonata_net.py stop
+    # 2. the kernel, the root, then the boot image last
+    fpga/scripts/sonata_net.py kernel  linux/out/xipImage-sonata-cramfs-net-le-fb-sd-nfs.flash   # 36 s
+    fpga/scripts/sonata_net.py root    linux/out/rootfs-sonata.cramfs                            # 3.5 minutes
+    fpga/scripts/sonata_net.py bootimg linux/out/sonata-cramfs-net-fb-sd-boot.img                # 3 s
+    # 3. reset the board: the monitor starts what is now in the flash; ssh root@192.168.1.240 after ~40 s
+
+Each step prints "read back and compared" when it is done; a step that fails leaves the parts already
+written as they are, and can simply be repeated. Several steps can be given to one call. `make sonata-flash`
+does 1 to 3 with the files `make sonata` built, loading the bitstream over JTAG for both resets, and waits
+until SSH answers; `make sonata-erase` erases the whole user flash (`sonata_net.py erase`, about two
+minutes), after which the monitor stays at its prompt by itself. Also `sonata_net.py flash <file>@<hex>` (any
+file to an address that is a multiple of 64 KiB, not below 0x200000), `run <boot image>` (to memory and
+started; nothing is written), `status`.
 
 The serial line is the reserve: `L` loads an image (`fpga/scripts/sonata_boot.sh`), `W`, `K` and `A<address>`
 write it to the flash as boot image, kernel, or at an address; `i` status, `F` flash ID, `e` Ethernet check,
